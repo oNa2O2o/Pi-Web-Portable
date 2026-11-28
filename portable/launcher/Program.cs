@@ -426,42 +426,107 @@ internal static class Program
         });
     }
 
+    // The REST API allows 60 unauthenticated requests per hour per IP. Behind a shared
+    // proxy or VPN exit that quota is often used up by others (403 rate limit exceeded),
+    // so look up the latest release through github.com's redirect first, which does not
+    // count against it, and only fall back to the API when that fails.
     private static ReleaseInfo GetLatestRelease(Manifest manifest)
     {
         if (string.IsNullOrEmpty(manifest.Repository)) return null;
-        var endpoint = "https://api.github.com/repos/" + manifest.Repository + "/releases?per_page=100";
+        try
+        {
+            var release = GetLatestReleaseFromWeb(manifest);
+            if (release != null) return release;
+        }
+        catch (Exception error)
+        {
+            Log("Release lookup via github.com failed, trying the API: " + error.Message);
+        }
+        return GetLatestReleaseFromApi(manifest);
+    }
+
+    private static ReleaseInfo GetLatestReleaseFromWeb(Manifest manifest)
+    {
+        var baseUrl = "https://github.com/" + manifest.Repository + "/releases";
+        string tag;
         using (var client = NewHttpClient(20000))
-        using (var response = client.GetAsync(endpoint).Result)
+        using (var request = new HttpRequestMessage(HttpMethod.Head, baseUrl + "/latest"))
+        using (var response = client.SendAsync(request).Result)
         {
             response.EnsureSuccessStatusCode();
-            var json = response.Content.ReadAsStringAsync().Result;
-            var releases = Json.DeserializeObject(json) as object[];
-            if (releases == null) return null;
+            var finalPath = response.RequestMessage.RequestUri.AbsolutePath;
+            var marker = "/releases/tag/";
+            var index = finalPath.IndexOf(marker, StringComparison.OrdinalIgnoreCase);
+            if (index < 0) return null;
+            tag = Uri.UnescapeDataString(finalPath.Substring(index + marker.Length).Trim('/'));
+        }
+        if (!tag.StartsWith("portable-v", StringComparison.OrdinalIgnoreCase)) return null;
 
-            ReleaseInfo best = null;
-            foreach (var releaseItem in releases)
+        var download = baseUrl + "/download/" + Uri.EscapeDataString(tag) + "/";
+        var result = new ReleaseInfo
+        {
+            Version = ExtractVersion(tag),
+            ArchiveUrl = download + Uri.EscapeDataString(manifest.AssetName),
+            ChecksumUrl = download + Uri.EscapeDataString(manifest.AssetName + ".sha256"),
+        };
+        // A release whose assets are still uploading is not offered yet.
+        if (!UrlExists(result.ChecksumUrl) || !UrlExists(result.ArchiveUrl)) return null;
+        return result;
+    }
+
+    private static bool UrlExists(string url)
+    {
+        using (var client = NewHttpClient(20000))
+        using (var request = new HttpRequestMessage(HttpMethod.Head, url))
+        using (var response = client.SendAsync(request, HttpCompletionOption.ResponseHeadersRead).Result)
+        {
+            if (response.StatusCode == HttpStatusCode.NotFound) return false;
+            response.EnsureSuccessStatusCode();
+            return true;
+        }
+    }
+
+    private static ReleaseInfo GetLatestReleaseFromApi(Manifest manifest)
+    {
+        var endpoint = "https://api.github.com/repos/" + manifest.Repository + "/releases?per_page=100";
+        using (var client = NewHttpClient(20000))
+        using (var request = new HttpRequestMessage(HttpMethod.Get, endpoint))
+        {
+            var token = Environment.GetEnvironmentVariable("GITHUB_TOKEN");
+            if (string.IsNullOrEmpty(token)) token = Environment.GetEnvironmentVariable("GH_TOKEN");
+            if (!string.IsNullOrEmpty(token)) request.Headers.TryAddWithoutValidation("Authorization", "Bearer " + token);
+            using (var response = client.SendAsync(request).Result)
             {
-                var root = releaseItem as Dictionary<string, object>;
-                if (root == null || GetBool(root, "draft", false) || GetBool(root, "prerelease", false)) continue;
-                var tag = root.ContainsKey("tag_name") ? root["tag_name"] as string : null;
-                if (string.IsNullOrEmpty(tag) || !tag.StartsWith("portable-v", StringComparison.OrdinalIgnoreCase)) continue;
+                response.EnsureSuccessStatusCode();
+                var json = response.Content.ReadAsStringAsync().Result;
+                var releases = Json.DeserializeObject(json) as object[];
+                if (releases == null) return null;
 
-                var result = new ReleaseInfo { Version = ExtractVersion(tag) };
-                var assets = root.ContainsKey("assets") ? root["assets"] as object[] : null;
-                if (assets == null) continue;
-                foreach (var item in assets)
+                ReleaseInfo best = null;
+                foreach (var releaseItem in releases)
                 {
-                    var asset = item as Dictionary<string, object>;
-                    if (asset == null) continue;
-                    var name = asset.ContainsKey("name") ? asset["name"] as string : null;
-                    var url = asset.ContainsKey("browser_download_url") ? asset["browser_download_url"] as string : null;
-                    if (string.Equals(name, manifest.AssetName, StringComparison.OrdinalIgnoreCase)) result.ArchiveUrl = url;
-                    if (string.Equals(name, manifest.AssetName + ".sha256", StringComparison.OrdinalIgnoreCase)) result.ChecksumUrl = url;
+                    var root = releaseItem as Dictionary<string, object>;
+                    if (root == null || GetBool(root, "draft", false) || GetBool(root, "prerelease", false)) continue;
+                    var tag = root.ContainsKey("tag_name") ? root["tag_name"] as string : null;
+                    if (string.IsNullOrEmpty(tag) || !tag.StartsWith("portable-v", StringComparison.OrdinalIgnoreCase)) continue;
+
+                    var result = new ReleaseInfo { Version = ExtractVersion(tag) };
+                    var assets = root.ContainsKey("assets") ? root["assets"] as object[] : null;
+                    if (assets == null) continue;
+                    foreach (var item in assets)
+                    {
+                        var asset = item as Dictionary<string, object>;
+                        if (asset == null) continue;
+                        var name = asset.ContainsKey("name") ? asset["name"] as string : null;
+                        var url = asset.ContainsKey("browser_download_url") ? asset["browser_download_url"] as string : null;
+                        if (string.Equals(name, manifest.AssetName, StringComparison.OrdinalIgnoreCase)) result.ArchiveUrl = url;
+                        if (string.Equals(name, manifest.AssetName + ".sha256", StringComparison.OrdinalIgnoreCase)) result.ChecksumUrl = url;
+                    }
+                    if (string.IsNullOrEmpty(result.ArchiveUrl) || string.IsNullOrEmpty(result.ChecksumUrl)) continue;
+                    if (best == null || CompareVersions(result.Version, best.Version) > 0) best = result;
                 }
-                if (string.IsNullOrEmpty(result.ArchiveUrl) || string.IsNullOrEmpty(result.ChecksumUrl)) continue;
-                if (best == null || CompareVersions(result.Version, best.Version) > 0) best = result;
+                return best;
             }
-            return best;
         }
     }
 
