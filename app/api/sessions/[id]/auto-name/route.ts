@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import { getRpcSession, startRpcSession } from "@/lib/rpc-manager";
 import { resolveSessionPath } from "@/lib/session-reader";
+import { errorMessage } from "@/lib/errors";
 
 export async function POST(
   _req: Request,
@@ -34,7 +35,7 @@ export async function POST(
     return NextResponse.json({ ...result, usage: result.usage ?? null });
   } catch (error) {
     return NextResponse.json(
-      { error: error instanceof Error ? error.message : String(error) },
+      { error: errorMessage(error) },
       { status: 500 },
     );
   }
