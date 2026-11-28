@@ -6,6 +6,12 @@ selected model when editing/resending a failed prompt. `build` and
 `build:portable` run the required SDK/session regression checks before compiling.
 
 The portable version and Pi Web application version are separate. Portable
+1.10.0 bundles Pi Web 0.20.0 (pi 1.7.0): file management in the file tree
+with folder upload, `#` session references, steering and
+follow-up modes, an HTTP proxy setting, extension argument completion and batch
+model deletes, on top of all local additions. Its updater finds new releases
+through github.com instead of the rate-limited REST API, so update checks no
+longer fail with 403 behind a shared proxy or VPN exit. Portable
 1.9.5 fixes the Models sidebar health dots when several providers share one
 Display name (each now shows its own result, so a passed test turns green right
 away). Portable
@@ -71,7 +77,7 @@ endpoint's rejected system documentation index with on-demand references.
 Build from a checkout with the required Node.js runtime:
 
 ```powershell
-.\scripts\build-portable.ps1 -PortableVersion 1.9.5 -RuntimeDir C:\path\to\node
+.\scripts\build-portable.ps1 -PortableVersion 1.10.0 -RuntimeDir C:\path\to\node
 .\scripts\build-portable-exe.ps1
 ```
 
@@ -123,7 +129,7 @@ After publication, test the real online upgrade from an older release:
 ```powershell
 powershell.exe -NoProfile -File .\scripts\test-published-portable-update.ps1 `
   -PreviousArchive C:\path\to\previous-release.zip `
-  -ExpectedVersion 1.9.5 `
+  -ExpectedVersion 1.10.0 `
   -ResultPath C:\path\to\online-upgrade-result.json
 ```
 
@@ -181,7 +187,7 @@ file by SHA256. The Pi Web application source is not modified.
 Built on macOS arm64 (the release workflow's `build-mac` job on `macos-15`):
 
 ```bash
-scripts/build-portable-mac.sh --version 1.9.5
+scripts/build-portable-mac.sh --version 1.10.0
 scripts/test-portable-mac.sh portable/dist/mac/Pi-Web-Portable
 ```
 

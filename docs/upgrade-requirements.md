@@ -187,6 +187,22 @@ npm run test:models
   （与左栏一致）逐个对应，并核对模型行数；没有记录的条目会去掉旧圆点。「查看」新模型也打开正确的 Provider。
 - 模型页测试完成后刷新圆点的延迟从 400ms 改为 150ms。
 
+## 2026-11-28：上游 0.18.0 → 0.20.0（便携版 1.10.0）
+
+- 依次合并上游 Pi Web 0.18.0、0.19.0、0.20.0（pi 1.5.2 → 1.7.0，Next 16.4.6）。本地新增（会话命名、自动检测、
+  余额、文件夹、语音输入、同名 Provider 圆点等）全部保留；`scripts/patch-pi-retry.mjs` 的锚点在 pi-ai 1.7.0 仍存在。
+- 上游删除了 `lib/session-title.ts`（本地已拆成 `session-title-analysis/-runtime/-settings/-state`）。上游 #1781
+  （围栏标题读成 info string）不影响本地解析：`parseTitleAnalysis` 在任意文本里找 JSON 对象；已补回归测试。
+- 会话行改为整行可拖动（上游 0.19），行内链接不再单独设 `draggable`；文件夹行高度并入上游 0.20 的
+  `rowHeightsFor`，「显示更多」行随上游改为 24px（手机 36px）。
+- 便携启动器检查更新先走 `github.com/<repo>/releases/latest` 的跳转取版本号，不再依赖未登录的 REST API
+  （同一出口 IP 每小时 60 次，走共享代理时常被用完，导致 403）；网页方式失败才回退 API，并在设置了
+  `GITHUB_TOKEN`/`GH_TOKEN` 时带上。下载、SHA256 校验、回滚流程不变。
+- 测试夹具：`lib/subagent-parent-completion.integration.test.mjs` 关闭自动命名（否则多一次假模型调用）；
+  `lib/rpc-manager-user-message-entry.integration.test.mjs` 清理临时目录加重试（Windows 负载下偶发 ENOTEMPTY）。
+- 本机 `npm test` 的失败均为 Windows 环境相关，且同样出现在纯上游 0.20.0 或便携版 1.9.5 的基线中；
+  `npm run test:models` 全部通过，`tsc --noEmit` 无错误。
+
 ## 已有行为
 
 - 保留 `scripts/patch-pi-retry.mjs` 的临时网关错误重试及其回归测试。
