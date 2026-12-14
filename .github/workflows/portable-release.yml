@@ -6,7 +6,7 @@ on:
       portable_version:
         description: Portable version in x.y.z format
         required: true
-        default: 1.6.0
+        default: 1.11.0
   push:
     tags:
       - "portable-v*"
@@ -52,7 +52,7 @@ jobs:
         shell: pwsh
         run: |
           $fixture = Join-Path $env:RUNNER_TEMP "billion-context-fixture"
-          npm install --prefix $fixture --ignore-scripts --omit=optional --no-audit --no-fund billion-context@0.1.197
+          npm install --prefix $fixture --ignore-scripts --omit=optional --no-audit --no-fund billion-context@0.1.219
           if ($LASTEXITCODE -ne 0) { throw "Plugin fixture installation failed" }
           $env:PI_WEB_BILLION_CONTEXT_DIR = Join-Path $fixture "node_modules\billion-context"
           npm run test:billion-context

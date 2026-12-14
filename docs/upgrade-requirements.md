@@ -203,6 +203,20 @@ npm run test:models
 - 本机 `npm test` 的失败均为 Windows 环境相关，且同样出现在纯上游 0.20.0 或便携版 1.9.5 的基线中；
   `npm run test:models` 全部通过，`tsc --noEmit` 无错误。
 
+## 2026-12-14：上游 0.21.0 → 0.22.2（便携版 1.11.0）
+
+- 依次合并上游 Pi Web 0.21.0、0.22.0、0.22.1、0.22.2（pi 1.7.0 → 1.10.0，Next 16.4.6 → 16.5.1，
+  React 19.2.4 → 19.3.1，Tailwind 4.2.2 → 4.3.5，undici 8.12.3 → 8.12.4）。
+- 便携版全部定制（会话独立命名、模型配置失效刷新、重发保留模型、Claude 5.5 自适应思考/外来思考过滤/
+  跨模型工具 ID/系统文档索引、模型自动检测与余额/中转名识别、侧边栏分组与文件夹拖拽归档、语音输入等）
+  全部迁移并适配上游模块拆分（`lib/agent-session-wrapper.ts`、`lib/agent-events.ts`、`lib/sidebar-menus.ts`）。
+- 适配上游严格类型化多语言及新增语言包：为韩语（`ko.ts`）和俄语（`ru.ts`）补齐全部便携版自定义文案键，
+  五种语言包（`en` / `zh-CN` / `zh-TW` / `ko` / `ru`）键集合完全一致，`tsc --noEmit` 与 `eslint .` 零错误。
+- 插件依赖更新：便携版离线语音识别（`portable/plugins/server/voice-asr`）升级 `sherpa-onnx-node` 2.0.0 → 2.0.4、
+  `ws` 8.22.0 → 8.23.2；`billion-context` 共存验证基线升级至 0.1.219 并通过测试。
+- `scripts/patch-pi-retry.mjs` 的锚点在 pi-ai 1.10.0 仍存在且自动应用通过；`scripts/build-portable.ps1` 的
+  `-SkipBuild` 门禁补齐 `anthropic-foreign-thinking.test.mjs` 与 `gemini-4-thinking.test.mjs`。
+
 ## 已有行为
 
 - 保留 `scripts/patch-pi-retry.mjs` 的临时网关错误重试及其回归测试。

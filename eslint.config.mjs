@@ -81,6 +81,10 @@ const eslintConfig = [
     plugins: { "pi-web": { rules: { "no-unit-cut-ellipsis": noUnitCutEllipsis } } },
     rules: { "pi-web/no-unit-cut-ellipsis": "error" },
   },
+  {
+    files: ["portable/plugins/**/*.cjs"],
+    rules: { "@typescript-eslint/no-require-imports": "off" },
+  },
 ];
 
 export default eslintConfig;

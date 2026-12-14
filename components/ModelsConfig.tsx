@@ -104,7 +104,8 @@ import { OAuthPastePanel, oauthInfoLink } from "./OAuthPastePanel";
 import { localizeOAuthText } from "@/lib/oauth-login-text";
 import { ProviderIcon } from "./ProviderIcon";
 import { ProviderUsageSummary } from "./ProviderUsageSummary";
-import { readJsonBody, readJsonOrThrow } from "@/lib/fetch-json";
+import { readJsonOrThrow } from "@/lib/fetch-json";
+import { shortenText } from "@/lib/text-cut";
 import { errorMessage } from "@/lib/errors";
 
 // ── Types ─────────────────────────────────────────────────────────────────────
@@ -379,7 +380,7 @@ const AMBER_TEXT = "#d97706";
 /** "404 404 page not found" → "404 page not found" */
 function shortError(error: string | undefined) {
   const text = (error || "不通").trim().replace(/^(\d{3})\s+\1\b/, "$1");
-  return text.length > 80 ? `${text.slice(0, 80)}…` : text;
+  return shortenText(text, 81);
 }
 
 // ── Provider detail ───────────────────────────────────────────────────────────
@@ -2557,8 +2558,6 @@ export function ModelsConfig({ onClose, embedded = false, cwd = null, onDirtyCha
    * applies it like every other visible edit; Rename applies it right away.
    */
   const [providerNameDraft, setProviderNameDraft] = useState<{ provider: string; name: string } | null>(null);
-  /** models.json as last read or written: checks only keep results for what is saved. */
-  const [savedConfig, setSavedConfig] = useState<ModelsJson>({ providers: {} });
   /** Automatic corrections and added models are saved right away. */
   const [autoSaveTick, setAutoSaveTick] = useState(0);
   const pendingEnableRef = useRef<{ provider: string; ids: string[] } | null>(null);
@@ -3030,7 +3029,7 @@ export function ModelsConfig({ onClose, embedded = false, cwd = null, onDirtyCha
           onAddModels={(models, patch) => addDiscoveredModels(selection.name, models, patch)}
           enabledModels={enabledModels}
           providers={config.providers ?? {}}
-          saved={savedConfig.providers?.[selection.name]}
+          saved={savedConfig?.providers?.[selection.name]}
           onAutoSave={(ids) => requestAutoSave(selection.name, ids)}
         />
       );
@@ -3047,7 +3046,7 @@ export function ModelsConfig({ onClose, embedded = false, cwd = null, onDirtyCha
         onChange={(m) => updateModel(selection.providerName, selection.index, m)}
         onDelete={() => removeModel(selection.providerName, selection.index)}
         record={(() => {
-          const savedProvider = savedConfig.providers?.[selection.providerName];
+          const savedProvider = savedConfig?.providers?.[selection.providerName];
           const savedModel = savedProvider?.models?.find((entry) => entry.id === model.id);
           return !!savedModel && savedProvider?.apiKey === provider.apiKey
             && trimUrl(savedModel.baseUrl ?? savedProvider?.baseUrl) === trimUrl(model.baseUrl ?? provider.baseUrl)

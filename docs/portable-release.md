@@ -6,6 +6,12 @@ selected model when editing/resending a failed prompt. `build` and
 `build:portable` run the required SDK/session regression checks before compiling.
 
 The portable version and Pi Web application version are separate. Portable
+1.11.0 bundles Pi Web 0.22.2 (pi 1.10.0, Next 16.5.1): extension web cards and
+custom headers/footers, in-place file viewer editing, `stop_subagent`, explicit
+path `@` completions, per-model `samplingParams`, multi-tab terminals, one-click
+project archive, fork origin navigation, SSE disconnect catch-up, lazy-loaded
+panels (~21% lighter first load), Korean & Russian locales, and updated voice
+ASR (`sherpa-onnx-node` 2.0.4), on top of all local additions. Portable
 1.10.0 bundles Pi Web 0.20.0 (pi 1.7.0): file management in the file tree
 with folder upload, `#` session references, steering and
 follow-up modes, an HTTP proxy setting, extension argument completion and batch
@@ -77,7 +83,7 @@ endpoint's rejected system documentation index with on-demand references.
 Build from a checkout with the required Node.js runtime:
 
 ```powershell
-.\scripts\build-portable.ps1 -PortableVersion 1.10.0 -RuntimeDir C:\path\to\node
+.\scripts\build-portable.ps1 -PortableVersion 1.11.0 -RuntimeDir C:\path\to\node
 .\scripts\build-portable-exe.ps1
 ```
 
@@ -129,7 +135,7 @@ After publication, test the real online upgrade from an older release:
 ```powershell
 powershell.exe -NoProfile -File .\scripts\test-published-portable-update.ps1 `
   -PreviousArchive C:\path\to\previous-release.zip `
-  -ExpectedVersion 1.10.0 `
+  -ExpectedVersion 1.11.0 `
   -ResultPath C:\path\to\online-upgrade-result.json
 ```
 
@@ -187,7 +193,7 @@ file by SHA256. The Pi Web application source is not modified.
 Built on macOS arm64 (the release workflow's `build-mac` job on `macos-15`):
 
 ```bash
-scripts/build-portable-mac.sh --version 1.10.0
+scripts/build-portable-mac.sh --version 1.11.0
 scripts/test-portable-mac.sh portable/dist/mac/Pi-Web-Portable
 ```
 
