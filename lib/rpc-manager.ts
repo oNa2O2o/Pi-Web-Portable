@@ -51,7 +51,12 @@ import { CHAT_ONLY_RESOURCE_LOADER_OPTIONS, contextFilesSystemPrompt } from "./c
 import { createExactSystemPromptExtension } from "./exact-system-prompt";
 import { createAnthropicToolIdsExtension } from "./anthropic-tool-ids";
 import { prepareGitBranchSource } from "./extension-frame";
-import { createPiWebBuiltinExtensions, createSubagentCodemodeExtension, createSubagentMcpExtensions } from "./builtin-extensions";
+import {
+  createPiWebBuiltinExtensions,
+  createSideChatBuiltinExtensions,
+  createSubagentCodemodeExtension,
+  createSubagentMcpExtensions,
+} from "./builtin-extensions";
 import type { DebugMcpHost, DebugSessionLifecycle, DebugWrapperSnapshot } from "./debug-types";
 import { createReadOnlyMcpPolicyExtension, createSubagentMcpPolicyExtension } from "./mcp-read-only-policy";
 import { createSubagentSkillsBinding } from "./subagent-skills";
@@ -876,6 +881,8 @@ export async function startRpcSession(
     const builtins = subagentResources || chatOnly || sideChatTools
       ? undefined
       : await createPiWebBuiltinExtensions({ agentDir });
+    // A side chat loads only `codemode`, where a normal session loads all three (ADR 0007).
+    const sideBuiltins = sideChatTools ? await createSideChatBuiltinExtensions() : [];
     const subagentCodemode = subagentResources?.codemode
       ? await createSubagentCodemodeExtension({
           agentDir,
@@ -937,7 +944,7 @@ export async function startRpcSession(
         : {
             extensionFactories: [
               llamaCppExtension,
-              ...(builtins?.extensions ?? []),
+              ...(builtins?.extensions ?? sideBuiltins),
               createReadOnlyMcpPolicyExtension(),
               ...(sideChatTools
                 ? [createSideChatToolPolicyExtension(resolveShellTools(
