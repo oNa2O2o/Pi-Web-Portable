@@ -91,16 +91,105 @@ interface GithubRelease {
   assets?: { name?: unknown }[];
 }
 
-/** The newest stable `portable-v*` release carrying the archive and its checksum (as the launcher picks it). */
-async function latestRelease(manifest: PortableManifest): Promise<{ version: string; url: string } | null> {
-  const response = await fetch(`https://api.github.com/repos/${manifest.repository}/releases?per_page=100`, {
+export interface ResolvedRelease {
+  version: string;
+  url: string;
+}
+
+type FetchLike = (input: string, init?: RequestInit) => Promise<Response>;
+
+function extractReleaseTag(urlOrPath: string | null | undefined): string | null {
+  if (!urlOrPath) return null;
+  let pathname = urlOrPath;
+  try {
+    pathname = new URL(urlOrPath, "https://github.com").pathname;
+  } catch {
+    // Keep relative path as-is.
+  }
+  const marker = "/releases/tag/";
+  const index = pathname.toLowerCase().indexOf(marker);
+  if (index < 0) return null;
+  const raw = pathname.slice(index + marker.length).replace(/^\/+|\/+$/g, "");
+  if (!raw) return null;
+  try {
+    return decodeURIComponent(raw);
+  } catch {
+    return raw;
+  }
+}
+
+async function assetExists(url: string, fetchImpl: FetchLike): Promise<boolean> {
+  const response = await fetchImpl(url, {
+    method: "HEAD",
+    redirect: "manual",
     cache: "no-store",
-    headers: { Accept: "application/vnd.github+json", "User-Agent": "pi-web" },
+    headers: { "User-Agent": "pi-web" },
+    signal: AbortSignal.timeout(15_000),
+  });
+  if (response.status === 404) return false;
+  if (response.status >= 200 && response.status < 400) return true;
+  throw new Error(`GitHub returned HTTP ${response.status}`);
+}
+
+/**
+ * Looks up the latest release via github.com's redirect, which does not count
+ * against the unauthenticated REST API quota (60/h per IP, easily exhausted
+ * behind a shared proxy or VPN exit). Mirrors portable/launcher/Program.cs.
+ */
+async function latestReleaseFromWeb(
+  manifest: Pick<PortableManifest, "repository" | "assetName">,
+  fetchImpl: FetchLike,
+): Promise<ResolvedRelease | null> {
+  const baseUrl = `https://github.com/${manifest.repository}/releases`;
+  const response = await fetchImpl(`${baseUrl}/latest`, {
+    method: "HEAD",
+    redirect: "manual",
+    cache: "no-store",
+    headers: { "User-Agent": "pi-web" },
+    signal: AbortSignal.timeout(15_000),
+  });
+  if (response.status === 404) return null;
+  if (response.status < 200 || response.status >= 400) {
+    throw new Error(`GitHub returned HTTP ${response.status}`);
+  }
+  const target = response.headers.get("location") || response.url;
+  const tag = extractReleaseTag(target);
+  if (!tag || !/^portable-v/i.test(tag)) return null;
+
+  const encodedTag = encodeURIComponent(tag);
+  const downloadBase = `${baseUrl}/download/${encodedTag}/`;
+  const [hasChecksum, hasArchive] = await Promise.all([
+    assetExists(`${downloadBase}${encodeURIComponent(`${manifest.assetName}.sha256`)}`, fetchImpl),
+    assetExists(`${downloadBase}${encodeURIComponent(manifest.assetName)}`, fetchImpl),
+  ]);
+  // A release whose assets are still uploading is not offered yet.
+  if (!hasChecksum || !hasArchive) return null;
+
+  return {
+    version: tag.replace(/^portable-v/i, ""),
+    url: `${baseUrl}/tag/${encodedTag}`,
+  };
+}
+
+async function latestReleaseFromApi(
+  manifest: Pick<PortableManifest, "repository" | "assetName">,
+  fetchImpl: FetchLike,
+): Promise<ResolvedRelease | null> {
+  const headers: Record<string, string> = {
+    Accept: "application/vnd.github+json",
+    "User-Agent": "pi-web",
+  };
+  const token = process.env.GITHUB_TOKEN?.trim() || process.env.GH_TOKEN?.trim();
+  if (token) headers.Authorization = `Bearer ${token}`;
+
+  const response = await fetchImpl(`https://api.github.com/repos/${manifest.repository}/releases?per_page=100`, {
+    cache: "no-store",
+    headers,
     signal: AbortSignal.timeout(15_000),
   });
   if (!response.ok) throw new Error(`GitHub returned HTTP ${response.status}`);
   const releases = await response.json() as GithubRelease[];
-  let best: { version: string; url: string } | null = null;
+  let best: ResolvedRelease | null = null;
   for (const release of Array.isArray(releases) ? releases : []) {
     if (release.draft === true || release.prerelease === true) continue;
     if (typeof release.tag_name !== "string" || !/^portable-v/i.test(release.tag_name)) continue;
@@ -113,6 +202,20 @@ async function latestRelease(manifest: PortableManifest): Promise<{ version: str
     }
   }
   return best;
+}
+
+/** The newest stable `portable-v*` release carrying the archive and its checksum (as the launcher picks it). */
+export async function resolveLatestRelease(
+  manifest: Pick<PortableManifest, "repository" | "assetName">,
+  fetchImpl: FetchLike = fetch,
+): Promise<ResolvedRelease | null> {
+  try {
+    const release = await latestReleaseFromWeb(manifest, fetchImpl);
+    if (release) return release;
+  } catch {
+    // Fall back to the REST API when github.com redirect lookup fails.
+  }
+  return latestReleaseFromApi(manifest, fetchImpl);
 }
 
 interface UpdateCache { value?: PortableUpdateStatus; expiresAt: number; inFlight?: Promise<PortableUpdateStatus> }
@@ -137,7 +240,7 @@ export async function portableUpdateStatus(force = false): Promise<PortableUpdat
     };
     let value: PortableUpdateStatus;
     try {
-      const release = await latestRelease(manifest);
+      const release = await resolveLatestRelease(manifest);
       value = {
         ...base,
         latestVersion: release?.version ?? null,

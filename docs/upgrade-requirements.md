@@ -217,6 +217,14 @@ npm run test:models
 - `scripts/patch-pi-retry.mjs` 的锚点在 pi-ai 1.10.0 仍存在且自动应用通过；`scripts/build-portable.ps1` 的
   `-SkipBuild` 门禁补齐 `anthropic-foreign-thinking.test.mjs` 与 `gemini-4-thinking.test.mjs`。
 
+## 2026-12-14：网页检查更新防 403 限流（便携版 1.11.1）
+
+- 同步 `portable/launcher/Program.cs` 的抗限流策略至网页端 `lib/app-control.ts`（`/api/portable-update`）：
+  先通过 `HEAD https://github.com/<repo>/releases/latest`（`redirect: "manual"`）读取跳转标签并 `HEAD`
+  校验当前平台归档及 `.sha256` 存在，完全不消耗 `api.github.com` 匿名每小时 60 次配额；仅在网页查询
+  失败或最新资产未就绪时才回退 REST API（并在设置了 `GITHUB_TOKEN`/`GH_TOKEN` 时自动附带鉴权头）。
+- `lib/app-control.test.mjs` 新增跳转解析、资产 404 回退、错误带 Token 回退回归测试。
+
 ## 已有行为
 
 - 保留 `scripts/patch-pi-retry.mjs` 的临时网关错误重试及其回归测试。
