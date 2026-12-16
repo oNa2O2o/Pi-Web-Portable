@@ -225,6 +225,12 @@ npm run test:models
   失败或最新资产未就绪时才回退 REST API（并在设置了 `GITHUB_TOKEN`/`GH_TOKEN` 时自动附带鉴权头）。
 - `lib/app-control.test.mjs` 新增跳转解析、资产 404 回退、错误带 Token 回退回归测试。
 
+## 2026-12-16：节点优选与 GPT 用量（便携版 1.11.2）
+
+- Windows 和 macOS 均须将 `portable/plugins/web/pi-proxy-opt.js` 与 `gpt-usage.js` 打包到 `app/plugins/web/`。
+- 节点优选依赖另行运行的本地 `gh-turbo`（管理端口 18080、分流端口 18110），支持 Google / GPT 独立测速和切换。不得随包分发个人节点配置，未主动绑定时不改写 Pi Web 代理设置。
+- 输入框旁显示已连接的 Codex 账号额度和本会话最近一次 GPT 请求的 Token 用量，两者分开显示。通过同源 Pi Web 接口查询，不保存凭据。
+
 ## 已有行为
 
 - 保留 `scripts/patch-pi-retry.mjs` 的临时网关错误重试及其回归测试。

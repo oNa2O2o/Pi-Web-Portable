@@ -6,7 +6,7 @@ on:
       portable_version:
         description: Portable version in x.y.z format
         required: true
-        default: 1.11.1
+        default: 1.11.2
   push:
     tags:
       - "portable-v*"

@@ -6,6 +6,10 @@ selected model when editing/resending a failed prompt. `build` and
 `build:portable` run the required SDK/session regression checks before compiling.
 
 The portable version and Pi Web application version are separate. Portable
+1.11.2 adds a Google/GPT proxy selector (requires a separate local `gh-turbo`
+engine on port 18080 and a split proxy on port 18110) and an OpenAI composer
+badge showing Codex allowance and recent GPT token usage. The engine and node
+configuration are not included. Portable
 1.11.1 fixes the in-page "Check for portable updates" button failing with HTTP
 403 behind a shared proxy/VPN by looking up `github.com/<repo>/releases/latest`
 redirects first (matching the Windows launcher) and falling back to the REST API
@@ -87,7 +91,7 @@ endpoint's rejected system documentation index with on-demand references.
 Build from a checkout with the required Node.js runtime:
 
 ```powershell
-.\scripts\build-portable.ps1 -PortableVersion 1.11.1 -RuntimeDir C:\path\to\node
+.\scripts\build-portable.ps1 -PortableVersion 1.11.2 -RuntimeDir C:\path\to\node
 .\scripts\build-portable-exe.ps1
 ```
 
@@ -139,7 +143,7 @@ After publication, test the real online upgrade from an older release:
 ```powershell
 powershell.exe -NoProfile -File .\scripts\test-published-portable-update.ps1 `
   -PreviousArchive C:\path\to\previous-release.zip `
-  -ExpectedVersion 1.11.1 `
+  -ExpectedVersion 1.11.2 `
   -ResultPath C:\path\to\online-upgrade-result.json
 ```
 
@@ -197,7 +201,7 @@ file by SHA256. The Pi Web application source is not modified.
 Built on macOS arm64 (the release workflow's `build-mac` job on `macos-15`):
 
 ```bash
-scripts/build-portable-mac.sh --version 1.11.1
+scripts/build-portable-mac.sh --version 1.11.2
 scripts/test-portable-mac.sh portable/dist/mac/Pi-Web-Portable
 ```
 
