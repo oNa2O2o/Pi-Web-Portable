@@ -167,8 +167,8 @@ export interface SessionTreeProps {
   onFolderMenu?(row: FolderRow, opener: HTMLElement): void;
   /** A session folder's "+": a new session that goes into the folder. */
   onFolderNew?(row: FolderRow): void;
-  /** A folder dragged before or after another folder of its project. */
-  onMoveFolder?(folderId: string, anchorId: string, position: SessionDropPosition): void;
+  /** A folder dragged before or after another folder or ungrouped session of its project. */
+  onMoveFolder?(folderId: string, target: SidebarRow, position: SessionDropPosition): void;
   onRenameFolderCommit?(folderId: string, value: string): void;
   onRenameFolderCancel?(): void;
   /** An unpinned empty group's "Pin to keep": without sessions, only a pin keeps it listed. */
@@ -360,8 +360,8 @@ export function SessionTree(props: SessionTreeProps): ReactNode {
     if (!drag || !hit) return null;
     const { row, element } = hit;
     if (drag.folderId) {
-      // A folder goes before or after another folder; a folder's session row
-      // stands for its folder (after it, with its sessions).
+      // A folder goes before or after another folder or an ungrouped session;
+      // a folder's session row stands for its folder (after it, with its sessions).
       if (row.kind !== "folder" && row.kind !== "session") return null;
       if (row.project.key !== drag.projectKey) return null;
       if (row.kind === "folder") {
@@ -369,9 +369,15 @@ export function SessionTree(props: SessionTreeProps): ReactNode {
         const rect = element.getBoundingClientRect();
         return { row, position: event.clientY < rect.top + rect.height / 2 ? "before" : "after" };
       }
-      if (row.kind === "session" && row.context === "group" && row.folderId && row.folderId !== drag.folderId) {
-        const folder = rows.find((item) => item.kind === "folder" && item.folderId === row.folderId);
-        return folder ? { row: folder, position: "after" } : null;
+      if (row.kind === "session" && row.context === "group") {
+        if (!row.folderId) {
+          const rect = element.getBoundingClientRect();
+          return { row, position: event.clientY < rect.top + rect.height / 2 ? "before" : "after" };
+        }
+        if (row.folderId !== drag.folderId) {
+          const folder = rows.find((item) => item.kind === "folder" && item.folderId === row.folderId);
+          return folder ? { row: folder, position: "after" } : null;
+        }
       }
       return null;
     }
@@ -404,7 +410,9 @@ export function SessionTree(props: SessionTreeProps): ReactNode {
     if (!drag || !target) return;
     event.preventDefault();
     if (drag.folderId) {
-      if (target.row.kind === "folder") handlersRef.current.onMoveFolder?.(drag.folderId, target.row.folderId, target.position);
+      if (target.row.kind === "folder" || (target.row.kind === "session" && !target.row.folderId)) {
+        handlersRef.current.onMoveFolder?.(drag.folderId, target.row, target.position);
+      }
       return;
     }
     handlersRef.current.onDropSessions?.(drag.ids, target.row, target.position);

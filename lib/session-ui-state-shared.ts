@@ -81,26 +81,34 @@ export interface SessionUiState {
 }
 /**
  * One session folder: the project it lives in, its name, when it was made,
- * its place among the project's folders once dragged (`rank`, smaller is
- * higher), and when it was archived (hidden while none of its sessions shows).
+ * an optional manual sort key (`rank`, ms timestamp scale, larger is higher)
+ * with when that drag happened (`rankedAt`, so newer member activity can still
+ * lift the folder back to the top), and when it was archived (hidden while
+ * none of its sessions shows).
  */
-export interface SessionUiFolderState { projectKey: string; name: string; createdAt: number; rank?: number; archivedAt?: number }
+export interface SessionUiFolderState { projectKey: string; name: string; createdAt: number; rank?: number; rankedAt?: number; archivedAt?: number }
+
+/** Legacy integer folder ranks (0, 1, 2...) were small indices, not epoch ms timestamps. */
+export const FOLDER_TIMESTAMP_RANK_MIN = 1e11;
 
 /**
- * `projectKey`'s folders (archived ones included) in sidebar order: the
- * dragged ones by `rank`, then the rest oldest first.
+ * `projectKey`'s folders (archived ones included) in newest-first order:
+ * timestamp-scale dragged `rank` (or `createdAt`), newest first.
  */
 export function sortedFolderEntries(
   folders: Readonly<Record<string, SessionUiFolderState>>,
   projectKey: string,
 ): [string, SessionUiFolderState][] {
+  const effectiveKey = (folder: SessionUiFolderState): number => {
+    if (folder.rank !== undefined && (folder.rankedAt !== undefined || folder.rank >= FOLDER_TIMESTAMP_RANK_MIN)) {
+      return folder.rank;
+    }
+    return folder.createdAt;
+  };
   return Object.entries(folders)
     .filter(([, folder]) => folder.projectKey === projectKey)
     .sort(([aId, a], [bId, b]) => {
-      const aRanked = a.rank !== undefined;
-      const bRanked = b.rank !== undefined;
-      if (aRanked !== bRanked) return aRanked ? -1 : 1;
-      const byKey = aRanked ? a.rank! - b.rank! : a.createdAt - b.createdAt;
+      const byKey = effectiveKey(b) - effectiveKey(a);
       return byKey || (aId < bId ? -1 : aId > bId ? 1 : 0);
     });
 }
@@ -132,8 +140,11 @@ export type SessionUiStateRequest =
   | { action: "rename-folder"; id: string; name: string }
   /** Removes a folder; its sessions go back to the project's ungrouped list. */
   | { action: "delete-folder"; id: string }
-  /** A drag: folder `id` goes right before or after folder `anchorId` of the same project. */
-  | { action: "move-folder"; id: string; anchorId: string; position: ProjectMovePosition }
+  /**
+   * A drag: folder `id` goes right before or after `anchorId` of the same project
+   * (or to an explicit timestamp-scale `rank` when interleaved with sessions).
+   */
+  | { action: "move-folder"; id: string; anchorId?: string; position?: ProjectMovePosition; rank?: number }
   /** Archives a folder (its sessions are archived with "set") or brings it back. */
   | { action: "archive-folder"; id: string; archived: boolean }
   /** Puts families into a folder, or out of any folder with null. */
@@ -323,6 +334,7 @@ export function normalizeSessionUiState(value: unknown): SessionUiState | null {
       if (!isProjectString(entry.projectKey) || typeof name !== "string" || !isTimestamp(entry.createdAt)) continue;
       const folder: SessionUiFolderState = { projectKey: entry.projectKey, name, createdAt: entry.createdAt };
       if (typeof entry.rank === "number" && Number.isFinite(entry.rank)) folder.rank = entry.rank;
+      if (isTimestamp(entry.rankedAt)) folder.rankedAt = entry.rankedAt;
       if (isTimestamp(entry.archivedAt)) folder.archivedAt = entry.archivedAt;
       folders[id] = folder;
       count++;
@@ -525,7 +537,14 @@ export function parseSessionUiStateRequest(body: unknown): ParseResult {
       return { ok: true, request: { action: "delete-folder", id: body.id } };
     }
     case "move-folder": {
-      if (!isSessionId(body.id) || !isSessionId(body.anchorId)) return { ok: false, error: "id and anchorId must be folder ids" };
+      if (!isSessionId(body.id)) return { ok: false, error: "id must be a folder id" };
+      if (body.rank !== undefined) {
+        if (typeof body.rank !== "number" || !Number.isFinite(body.rank)) {
+          return { ok: false, error: "rank must be a finite number" };
+        }
+        return { ok: true, request: { action: "move-folder", id: body.id, rank: body.rank } };
+      }
+      if (!isSessionId(body.anchorId)) return { ok: false, error: "id and anchorId must be folder ids" };
       if (body.id === body.anchorId) return { ok: false, error: "id and anchorId must differ" };
       if (body.position !== "before" && body.position !== "after") return { ok: false, error: "position must be \"before\" or \"after\"" };
       return { ok: true, request: { action: "move-folder", id: body.id, anchorId: body.anchorId, position: body.position } };
@@ -852,15 +871,27 @@ export function applySessionUiStateRequest(
     }
     case "move-folder": {
       const folders = next.folders;
-      if (!folders || !hasOwn(folders, request.id) || !hasOwn(folders, request.anchorId)) break;
+      if (!folders || !hasOwn(folders, request.id)) break;
+      if (request.rank !== undefined) {
+        const folder = folders[request.id];
+        if (folder.rank === request.rank && folder.rankedAt === now) break;
+        folder.rank = request.rank;
+        folder.rankedAt = now;
+        changed = true;
+        break;
+      }
+      if (!request.anchorId || !hasOwn(folders, request.anchorId)) break;
       const projectKey = folders[request.id].projectKey;
       if (folders[request.anchorId].projectKey !== projectKey) break;
       const ids = sortedFolderEntries(folders, projectKey).map(([id]) => id).filter((id) => id !== request.id);
       const index = ids.indexOf(request.anchorId);
       ids.splice(request.position === "before" ? index : index + 1, 0, request.id);
-      ids.forEach((id, rank) => {
-        if (folders[id].rank === rank) return;
+      ids.forEach((id, pos) => {
+        // Assign descending timestamp-scale ranks so folders interleave cleanly with sessions.
+        const rank = now - pos;
+        if (folders[id].rank === rank && folders[id].rankedAt === now) return;
         folders[id].rank = rank;
+        folders[id].rankedAt = now;
         changed = true;
       });
       break;

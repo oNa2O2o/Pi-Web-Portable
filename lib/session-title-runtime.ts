@@ -50,8 +50,8 @@ export async function generateSessionTitle(
   if (input.images.length && !model.input.includes("image")) throw new Error("The selected naming model cannot read the character attachment");
   const thinking = resolveTitleThinkingLevel(model);
   const response = await source.modelRuntime.completeSimple(model, titleRequestContext(input), {
-    signal, maxTokens: 2048, maxRetries: 0, cacheRetention: "none",
-    ...(thinking !== "off" ? { reasoning: thinking } : {}),
+    signal, maxRetries: 0, cacheRetention: "none",
+    ...(thinking === "off" ? { maxTokens: 2048 } : { reasoning: thinking }),
   });
   if (response.stopReason === "error" || response.stopReason === "aborted") throw new Error("Naming model request failed");
   const result = parseTitleAnalysis(textOf(response.content), input);

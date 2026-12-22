@@ -21,6 +21,8 @@ import {
   folderExpansionKey,
   familySortKey,
   folderOfFamily,
+  folderSortKey,
+  isFolderExpanded,
   projectFolders,
   forgetKeptOpenGroups,
   forgetShownMoreOfFolded,
@@ -1903,7 +1905,7 @@ export function SessionSidebar({ selectedSessionId, onSelectSession, onSelectSid
 
   const handleToggleFolder = useCallback((folderId: string) => {
     const key = folderExpansionKey(folderId);
-    const current = Object.hasOwn(groupExpansion, key) ? groupExpansion[key] : true;
+    const current = isFolderExpanded(folderId, groupExpansion);
     const next = { ...groupExpansion };
     delete next[key];
     next[key] = !current;
@@ -1992,12 +1994,22 @@ export function SessionSidebar({ selectedSessionId, onSelectSession, onSelectSid
       setRecentCollapsed(next);
       saveRecentCollapsed(next);
     }
-    if (location.unfoldGroup) {
+    if (location.unfoldGroup || location.unfoldFolderId) {
       const next = { ...groupExpansion };
-      // Re-inserted, so the choice counts as the newest one kept.
-      delete next[location.projectKey];
-      next[location.projectKey] = true;
-      saveGroupChoices(next, [location.projectKey]);
+      const touched: string[] = [];
+      if (location.unfoldGroup) {
+        // Re-inserted, so the choice counts as the newest one kept.
+        delete next[location.projectKey];
+        next[location.projectKey] = true;
+        touched.push(location.projectKey);
+      }
+      if (location.unfoldFolderId) {
+        const folderKey = folderExpansionKey(location.unfoldFolderId);
+        delete next[folderKey];
+        next[folderKey] = true;
+        touched.push(folderKey);
+      }
+      saveGroupChoices(next, touched);
     }
     treeRevealIdRef.current += 1;
     setTreeReveal({
@@ -2337,12 +2349,14 @@ export function SessionSidebar({ selectedSessionId, onSelectSession, onSelectSid
     const known = allSessions.find((session) => session.id === selectedSessionId);
     if (known && Date.parse(known.created) < pending.since) return;
     void applyUiState({ action: "move-to-folder", ids: [selectedSessionId], folderId: pending.folderId });
-  }, [selectedSessionId, allSessions, applyUiState]);
-
-  const handleMoveFolder = useCallback((folderId: string, anchorId: string, position: SessionDropPosition) => {
-    if (position === "into" || folderId === anchorId) return;
-    void applyUiState({ action: "move-folder", id: folderId, anchorId, position });
-  }, [applyUiState]);
+    const folderKey = folderExpansionKey(pending.folderId);
+    if (!isFolderExpanded(pending.folderId, groupExpansion)) {
+      const next = { ...groupExpansion };
+      delete next[folderKey];
+      next[folderKey] = true;
+      saveGroupChoices(next, [folderKey]);
+    }
+  }, [selectedSessionId, allSessions, applyUiState, groupExpansion, saveGroupChoices]);
 
   // A folder's "Archive folder": its sessions go to the archive, and the folder
   // hides until one of them comes back (restore unmarks it).
@@ -2435,6 +2449,47 @@ export function SessionSidebar({ selectedSessionId, onSelectSession, onSelectSid
     ? (visibleRows.find((row): row is SessionRow => row.kind === "session" && row.key === menu.row.key) ?? menu.row)
     : null;
 
+  const topLevelSortKey = useCallback((row: FolderRow | SessionRow): number => {
+    if (row.kind === "session") return familySortKey(uiState, row.family);
+    const folder = uiState.folders && Object.hasOwn(uiState.folders, row.folderId) ? uiState.folders[row.folderId] : undefined;
+    if (!folder) return 0;
+    const members: SessionFamily[] = [];
+    for (const family of familyByRootId.values()) {
+      if (folderOfFamily(uiState, family.root.id) !== row.folderId) continue;
+      if (isFamilyArchived(family, uiState, runningSessionIds)) continue;
+      members.push(family);
+    }
+    return folderSortKey(uiState, { id: row.folderId, ...folder }, members);
+  }, [familyByRootId, runningSessionIds, uiState]);
+
+  const handleMoveFolder = useCallback((folderId: string, target: SidebarRow, position: SessionDropPosition) => {
+    if (position === "into") return;
+    if (target.kind !== "folder" && (target.kind !== "session" || target.folderId)) return;
+    if (target.kind === "folder" && target.folderId === folderId) return;
+    const siblings = visibleRows.filter((row): row is FolderRow | SessionRow => (
+      (row.kind === "folder" && row.project.key === target.project.key && row.folderId !== folderId)
+      || (row.kind === "session" && row.context === "group" && row.project.key === target.project.key && !row.folderId)
+    ));
+    const index = siblings.findIndex((row) => row.key === target.key);
+    if (index < 0) return;
+    const step = 1000;
+    const targetKey = topLevelSortKey(target);
+    let high: number;
+    let low: number;
+    if (position === "before") {
+      const previous = siblings[index - 1];
+      high = previous ? topLevelSortKey(previous) : Math.max(targetKey + 1, Math.min(targetKey + step, Date.now()));
+      low = targetKey;
+    } else {
+      const following = siblings[index + 1];
+      high = targetKey;
+      low = following ? topLevelSortKey(following) : targetKey - step;
+    }
+    if (!(high > low)) high = low + step;
+    const rank = high - (high - low) / 2;
+    void applyUiState({ action: "move-folder", id: folderId, rank });
+  }, [applyUiState, topLevelSortKey, visibleRows]);
+
   // A drag: before or after a session puts the dragged ones in its folder (or
   // none) with sort keys between it and its neighbour; a folder takes them in;
   // the group header takes them out of folders. Order within keeps its keys.
@@ -2451,13 +2506,18 @@ export function SessionSidebar({ selectedSessionId, onSelectSession, onSelectSid
     if (target.kind !== "session" || position === "into") return;
     const folderId = target.folderId ?? null;
     const dragged = new Set(ids);
-    const siblings = visibleRows.filter((row): row is SessionRow => (
-      row.kind === "session" && row.context === "group" && row.project.key === target.project.key
-      && (row.folderId ?? null) === folderId && !dragged.has(row.family.root.id)
-    ));
+    const siblings = visibleRows.filter((row): row is FolderRow | SessionRow => {
+      if (folderId === null) {
+        return (row.kind === "folder" && row.project.key === target.project.key)
+          || (row.kind === "session" && row.context === "group" && row.project.key === target.project.key
+            && !row.folderId && !dragged.has(row.family.root.id));
+      }
+      return row.kind === "session" && row.context === "group" && row.project.key === target.project.key
+        && row.folderId === folderId && !dragged.has(row.family.root.id);
+    });
     const index = siblings.findIndex((row) => row.key === target.key);
     if (index < 0) return;
-    const keyOf = (row: SessionRow) => familySortKey(uiState, row.family);
+    const keyOf = (row: FolderRow | SessionRow) => topLevelSortKey(row);
     const step = 1000;
     const span = step * (ids.length + 1);
     const targetKey = keyOf(target);
@@ -2465,7 +2525,7 @@ export function SessionSidebar({ selectedSessionId, onSelectSession, onSelectSid
     let low: number;
     if (position === "before") {
       const previous = siblings[index - 1];
-      high = previous ? keyOf(previous) : targetKey + span;
+      high = previous ? keyOf(previous) : Math.max(targetKey + 1, Math.min(targetKey + span, Date.now()));
       low = targetKey;
     } else {
       const following = siblings[index + 1];
@@ -2476,7 +2536,7 @@ export function SessionSidebar({ selectedSessionId, onSelectSession, onSelectSid
     if (!(high > low)) high = low + span;
     const ranks = ids.map((_id, i) => high - ((i + 1) * (high - low)) / (ids.length + 1));
     void applyUiState({ action: "place-sessions", ids, folderId, ranks });
-  }, [applyUiState, uiState, visibleRows]);
+  }, [applyUiState, topLevelSortKey, visibleRows]);
 
   const handleSelectFamily = useCallback((family: SessionFamily) => {
     setMultiSelect(null);

@@ -22,7 +22,7 @@
  */
 
 import { getSessionFamily, listSessionFamilies, type SessionFamily } from "./session-family";
-import { sortedFolderEntries, storedProjectName, type ProjectMovePosition, type SessionUiFamilyState, type SessionUiState } from "./session-ui-state-shared";
+import { FOLDER_TIMESTAMP_RANK_MIN, sortedFolderEntries, storedProjectName, type ProjectMovePosition, type SessionUiFamilyState, type SessionUiState } from "./session-ui-state-shared";
 import type { SessionInfo } from "./types";
 import { workspaceKeyOf } from "./workspace-memory";
 
@@ -62,6 +62,8 @@ export const SIDEBAR_ROW_HEIGHTS: Record<SidebarLayout, Record<SidebarRowKind, n
   mobile: rowHeightsFor(ROW_SIZES.mobile),
 };
 export const GROUP_VISIBLE_LIMIT = 6;
+/** Default max folders shown in a project group before "show more" folds older ones. */
+export const FOLDER_VISIBLE_LIMIT = 2;
 export const PINNED_VISIBLE_LIMIT = 8;
 /** How many more families each "show more" click reveals. */
 export const SHOW_MORE_STEP = 20;
@@ -222,6 +224,19 @@ export function folderExpansionKey(folderId: string): string {
   return `folder:${folderId}`;
 }
 
+/** Explicit choice wins; by default session folders stay collapsed. */
+export function isFolderExpanded(
+  folderId: string,
+  groupExpansion: Readonly<Record<string, boolean>>,
+): boolean {
+  const key = folderExpansionKey(folderId);
+  if (Object.hasOwn(groupExpansion, key)) {
+    const choice = groupExpansion[key];
+    if (typeof choice === "boolean") return choice;
+  }
+  return false;
+}
+
 /** A family's place in its group or folder (newest first): its dragged rank, else its last activity (ms). */
 export function familySortKey(state: SessionUiState, family: SessionFamily): number {
   const ranks = state.sessionRanks;
@@ -231,6 +246,40 @@ export function familySortKey(state: SessionUiState, family: SessionFamily): num
   }
   const time = Date.parse(family.latestModified);
   return Number.isFinite(time) ? time : 0;
+}
+
+/**
+ * A folder's place among its project's sessions and folders (newest first, ms):
+ * the latest activity among its members (or its creation time when empty).
+ * A manual timestamp-scale drag `rank` holds until a member has newer activity
+ * after `rankedAt`, at which point the folder lifts automatically with that
+ * new session/activity. Legacy small-integer ranks (0, 1, 2...) fall back to
+ * activity order so old folders never stay pinned above newer sessions.
+ */
+export function folderSortKey(
+  state: SessionUiState,
+  folder: { id: string; createdAt: number; rank?: number; rankedAt?: number },
+  members: readonly SessionFamily[],
+): number {
+  let latestMemberActivity = -Infinity;
+  let maxKey = Number.isFinite(folder.createdAt) ? folder.createdAt : 0;
+  for (const family of members) {
+    const activity = Date.parse(family.latestModified);
+    if (Number.isFinite(activity) && activity > latestMemberActivity) latestMemberActivity = activity;
+    const memberKey = familySortKey(state, family);
+    if (memberKey > maxKey) maxKey = memberKey;
+  }
+  const hasTimestampRank = typeof folder.rank === "number"
+    && Number.isFinite(folder.rank)
+    && (folder.rankedAt !== undefined || folder.rank >= FOLDER_TIMESTAMP_RANK_MIN);
+  if (hasTimestampRank) {
+    const rankedAt = typeof folder.rankedAt === "number" && Number.isFinite(folder.rankedAt) ? folder.rankedAt : 0;
+    if (latestMemberActivity > rankedAt && latestMemberActivity > folder.rank!) {
+      return latestMemberActivity;
+    }
+    return folder.rank!;
+  }
+  return maxKey;
 }
 
 /** `families` by sort key, newest first; ties keep their order. Unchanged order without any rank. */
@@ -251,20 +300,26 @@ export function folderOfFamily(state: SessionUiState, rootId: string): string | 
 }
 
 /**
- * A project's session folders in sidebar order: by the place a drag gave
- * them (`rank`), else oldest first after the placed ones. Archived folders
+ * A project's session folders in newest-first order. Archived folders
  * are left out unless `includeArchived`.
  */
 export function projectFolders(
   state: SessionUiState,
   projectKey: string,
   includeArchived = false,
-): { id: string; name: string; createdAt: number; archived: boolean }[] {
+): { id: string; name: string; createdAt: number; rank?: number; rankedAt?: number; archived: boolean }[] {
   const folders = state.folders;
   if (!folders) return [];
   return sortedFolderEntries(folders, projectKey)
     .filter(([, folder]) => includeArchived || folder.archivedAt === undefined)
-    .map(([id, folder]) => ({ id, name: folder.name, createdAt: folder.createdAt, archived: folder.archivedAt !== undefined }));
+    .map(([id, folder]) => ({
+      id,
+      name: folder.name,
+      createdAt: folder.createdAt,
+      ...(folder.rank !== undefined ? { rank: folder.rank } : {}),
+      ...(folder.rankedAt !== undefined ? { rankedAt: folder.rankedAt } : {}),
+      archived: folder.archivedAt !== undefined,
+    }));
 }
 
 export function isGroupExpanded(project: SidebarProject, groupExpansion: Readonly<Record<string, boolean>>): boolean {
@@ -673,38 +728,92 @@ export function buildSessionTree(input: SessionTreeInput): SessionTreeModel {
         else if (folderId !== undefined && folders.some((folder) => folder.id === folderId)) inFolder.set(folderId, [family]);
         else ungrouped.push(family);
       }
-      for (const folder of folders) {
+      const activeFolders = folders.filter((folder) => {
         const members = inFolder.get(folder.id) ?? [];
         // An archived folder stays out of sight until one of its sessions is
         // back (restored, or new activity), like an archived session.
-        if (folder.archived && members.length === 0) continue;
-        const key = folderExpansionKey(folder.id);
-        const choice = Object.hasOwn(input.groupExpansion, key) ? input.groupExpansion[key] : undefined;
-        const folderExpanded = typeof choice === "boolean" ? choice : true;
-        let folderRunning = 0;
-        let folderUnread = 0;
-        for (const family of members) {
-          if (anyMemberIn(family, runningIds)) folderRunning++;
-          if (anyMemberIn(family, input.unreadIds)) folderUnread++;
+        return !folder.archived || members.length > 0;
+      });
+      if (activeFolders.length === 0) {
+        if (ungrouped.length === 0) {
+          rows.push({ kind: "group-empty", key: `empty:${project.key}`, project });
+        } else {
+          const { visible, revealed, nextShown } = visibleFamilies(ungrouped, GROUP_VISIBLE_LIMIT, shownMoreFor(input.moreShown, project.key), input);
+          for (const family of visible) rows.push(sessionRow(family, "group", project, input));
+          const more = moreRowState(ungrouped.length, visible.length, revealed);
+          if (more) rows.push({ kind: "group-more", key: `more:${project.key}`, projectKey: project.key, ...more, nextShown });
         }
-        rows.push({
-          kind: "folder", key: `folder:${folder.id}`, folderId: folder.id, name: folder.name, project,
-          expanded: folderExpanded, count: members.length, running: folderRunning, unread: folderUnread,
-        });
-        if (folderExpanded) {
-          for (const family of members) {
-            const row = sessionRow(family, "group", project, input);
-            if (row.kind === "session") row.folderId = folder.id;
-            rows.push(row);
+      } else {
+        type GroupEntry =
+          | { kind: "session"; family: SessionFamily; sortKey: number; index: number }
+          | { kind: "folder"; folder: (typeof activeFolders)[number]; members: SessionFamily[]; sortKey: number; index: number };
+        const entries: GroupEntry[] = [];
+        let entryIndex = 0;
+        for (const family of ungrouped) {
+          entries.push({ kind: "session", family, sortKey: familySortKey(uiState, family), index: entryIndex++ });
+        }
+        for (const folder of activeFolders) {
+          const members = inFolder.get(folder.id) ?? [];
+          entries.push({ kind: "folder", folder, members, sortKey: folderSortKey(uiState, folder, members), index: entryIndex++ });
+        }
+        entries.sort((a, b) => compareDesc(a.sortKey, b.sortKey) || a.index - b.index);
+
+        const shown = shownMoreFor(input.moreShown, project.key);
+        let sessionSeen = 0;
+        let folderSeen = 0;
+        let overflowSeen = 0;
+        let revealed = 0;
+        const visibleEntries: GroupEntry[] = [];
+        for (const entry of entries) {
+          const inBase = entry.kind === "session"
+            ? sessionSeen++ < GROUP_VISIBLE_LIMIT
+            : folderSeen++ < FOLDER_VISIBLE_LIMIT;
+          const flagged = !inBase && (entry.kind === "session"
+            ? (() => {
+              const status = familyStatus(entry.family, input);
+              return status.running || status.unread || status.selected;
+            })()
+            : entry.members.some((family) => {
+              const status = familyStatus(family, input);
+              return status.running || status.unread || status.selected;
+            }));
+          if (inBase || flagged) {
+            visibleEntries.push(entry);
+          } else {
+            if (overflowSeen < shown) {
+              visibleEntries.push(entry);
+              revealed++;
+            }
+            overflowSeen++;
           }
         }
-      }
-      if (ungrouped.length === 0) {
-        if (!folders.some((folder) => !folder.archived || inFolder.has(folder.id))) rows.push({ kind: "group-empty", key: `empty:${project.key}`, project });
-      } else {
-        const { visible, revealed, nextShown } = visibleFamilies(ungrouped, GROUP_VISIBLE_LIMIT, shownMoreFor(input.moreShown, project.key), input);
-        for (const family of visible) rows.push(sessionRow(family, "group", project, input));
-        const more = moreRowState(ungrouped.length, visible.length, revealed);
+        const nextShown = Math.min(overflowSeen, shown + SHOW_MORE_STEP);
+        for (const entry of visibleEntries) {
+          if (entry.kind === "session") {
+            rows.push(sessionRow(entry.family, "group", project, input));
+            continue;
+          }
+          const { folder, members } = entry;
+          const folderExpanded = isFolderExpanded(folder.id, input.groupExpansion);
+          let folderRunning = 0;
+          let folderUnread = 0;
+          for (const family of members) {
+            if (anyMemberIn(family, runningIds)) folderRunning++;
+            if (anyMemberIn(family, input.unreadIds)) folderUnread++;
+          }
+          rows.push({
+            kind: "folder", key: `folder:${folder.id}`, folderId: folder.id, name: folder.name, project,
+            expanded: folderExpanded, count: members.length, running: folderRunning, unread: folderUnread,
+          });
+          if (folderExpanded) {
+            for (const family of members) {
+              const row = sessionRow(family, "group", project, input);
+              if (row.kind === "session") row.folderId = folder.id;
+              rows.push(row);
+            }
+          }
+        }
+        const more = moreRowState(entries.length, visibleEntries.length, revealed);
         if (more) rows.push({ kind: "group-more", key: `more:${project.key}`, projectKey: project.key, ...more, nextShown });
       }
     }
@@ -1176,6 +1285,8 @@ export interface SessionRowLocation {
   unfoldGroup: boolean;
   /** The recent list's date section folded over the row, else null. */
   unfoldRecent: RecentSection | null;
+  /** The session folder folded over the row (present only when a folder hides it). */
+  unfoldFolderId?: string;
 }
 
 /**
@@ -1204,7 +1315,16 @@ export function locateSessionRow(
     return { rowKey: `session:recent:${family.root.id}`, projectKey, unfoldPinned: false, unfoldGroup: false, unfoldRecent: recent.collapsed.has(section) ? section : null };
   }
   const unfoldGroup = Object.hasOwn(input.groupExpansion, projectKey) && input.groupExpansion[projectKey] === false;
-  return { rowKey: `session:group:${family.root.id}`, projectKey, unfoldPinned: false, unfoldGroup, unfoldRecent: null };
+  const folderId = folderOfFamily(input.uiState, family.root.id);
+  const unfoldFolderId = folderId && !isFolderExpanded(folderId, input.groupExpansion) ? folderId : undefined;
+  return {
+    rowKey: `session:group:${family.root.id}`,
+    projectKey,
+    unfoldPinned: false,
+    unfoldGroup,
+    unfoldRecent: null,
+    ...(unfoldFolderId ? { unfoldFolderId } : {}),
+  };
 }
 
 /** A reveal request is dropped once its row has missed this many rows updates, or this long after it was made. */
