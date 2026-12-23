@@ -342,7 +342,20 @@ function proxyUpgrade(req, socket, head) {
   socket.on('close', close);
 }
 
+function bootstrapBundledExtensions() {
+  try {
+    const entry = path.join(SERVER_DIR, 'agent-purge', 'server.cjs');
+    if (fs.existsSync(entry)) {
+      const mod = require(entry);
+      if (typeof mod.bootstrapAgentPurge === 'function') mod.bootstrapAgentPurge();
+    }
+  } catch (error) {
+    console.error('[piweb-plugins] agent-purge bootstrap failed:', error);
+  }
+}
+
 function install() {
+  bootstrapBundledExtensions();
   const origCreateServer = http.createServer;
   http.createServer = function (...args) {
     const index = args.findIndex(arg => typeof arg === 'function');
