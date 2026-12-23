@@ -32,6 +32,7 @@ import {
 import { sessionViewReadUrl, snapshotOfSessionRead } from "@/lib/session-view-prefetch";
 import { clearDraft, getDraft, holdStoredDraft, parkedNewSessionDraftKey, rekeyDraft, restoreDraftSubmission, setDraft, type ChatDraft } from "@/lib/draft-store";
 import { getPreferredToolPreset, setPreferredToolPreset } from "@/lib/tool-preset-preference";
+import { workspaceKeyOf } from "@/lib/workspace-memory";
 import { CONFIGURED_TOOL_PRESET, getPresetFromToolNames, getToolNamesForPreset, type ToolEntry, type ToolPreset } from "@/lib/tool-presets";
 import type { SessionStatsInfo } from "@/lib/pi-types";
 import { mergeSessionStats, type SessionFileStats } from "@/lib/session-stats";
@@ -218,6 +219,8 @@ export interface UseAgentSessionOptions {
   /** Opens Settings on a section; a bare `/mcp` the built-in MCP extension owns opens Settings › MCP. */
   onOpenSettings?: (section: SettingsSection) => void;
   setToolPreset?: (preset: ToolPreset) => void;
+  /** The project a tool preset pick is remembered for (`workspaceKeyOf`); may still be the raw cwd for the first renders. */
+  projectKey?: string | null;
   /** A prompt was sent: the transcript anchors its message (useTranscriptScroll's `anchorPrompt`). */
   onPromptSent?: () => void;
   /** Streamed output arrived: the transcript follows it at the tail (`followLiveOutput`). */
@@ -390,7 +393,7 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
     openExtensionUiCount, extensionDialog, waitingExtensionDialogCount, waitingCustomUis, longLivedCustomUis,
     extensionStatuses, extensionWidgets, extensionFooter, extensionHeader, webCardWaits, webCardFallbacks, webCardsRevision,
     handleExtensionUiRequest, removeExtensionDialog, extensionUiConnected, dropExtensionUiRequests, applyExtensionDisplays,
-    sendExtensionCustomInput, resizeExtensionCustomUi, answerWebCard, messageWebCard, fallBackWebCard,
+    sendExtensionCustomInput, resizeExtensionCustomUi, resizeExtensionFooter, answerWebCard, messageWebCard, fallBackWebCard,
   } = useExtensionUi({ sessionIdRef, addNotice, onAttentionNeeded, chatInputRef: opts.chatInputRef });
   // The id commands go to, as state: a fresh composer's session has one before the page's
   // `session` does (its first prompt may still be out, held by a command's custom UI).
@@ -548,10 +551,28 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
   const setToolPresetState = opts.setToolPreset ?? setToolPreset;
   const existingSessionId = session?.id;
 
+  // The tool preset is remembered per project (#2204). A fresh composer's project can be known only
+  // after its first renders (a worktree's key is its cwd until the sidebar's listing answers): what
+  // was picked meanwhile is remembered for the real project too, else that project's pick is shown.
+  // An existing session shows the pick only until its own selection has loaded, so it reads it once.
+  const presetProjectKey = opts.projectKey ?? (session ? workspaceKeyOf(session) : newSessionCwd);
+  const presetProjectKeyRef = useRef(presetProjectKey);
+  const pickedToolPresetRef = useRef<ToolPreset | null>(null);
   useLayoutEffect(() => {
-    if (!existingSessionId && (!isNew || sessionIdRef.current)) return;
-    setToolPresetState(getPreferredToolPreset());
-  }, [existingSessionId, isNew, setToolPresetState]);
+    presetProjectKeyRef.current = presetProjectKey;
+    if (!presetProjectKey) return;
+    if (pickedToolPresetRef.current) {
+      setPreferredToolPreset(presetProjectKey, pickedToolPresetRef.current);
+      return;
+    }
+    // A session started, or starting, has the preset the composer showed then.
+    if (!isNew || sessionIdRef.current || ensuringNewSessionRef.current) return;
+    setToolPresetState(getPreferredToolPreset(presetProjectKey));
+  }, [isNew, presetProjectKey, setToolPresetState]);
+  useLayoutEffect(() => {
+    if (!existingSessionId || newSessionPromotedRef.current || !presetProjectKeyRef.current) return;
+    setToolPresetState(getPreferredToolPreset(presetProjectKeyRef.current));
+  }, [existingSessionId, setToolPresetState]);
 
   const composerDraftKey = session?.id ?? newSessionDraftKey ?? undefined;
 
@@ -2455,7 +2476,8 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
 
   const handleToolPresetChange = useCallback(async (preset: ToolPreset) => {
     const toolNames = getToolNamesForPreset(preset);
-    setPreferredToolPreset(preset);
+    pickedToolPresetRef.current = preset;
+    if (presetProjectKeyRef.current) setPreferredToolPreset(presetProjectKeyRef.current, preset);
     setToolPresetState(preset);
     const sid = sessionIdRef.current ?? await ensuringNewSessionRef.current;
     if (!sid) {
@@ -2692,7 +2714,7 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
     retryInfo, contextUsage, systemPrompt, forkingEntryId,
     isCompacting, compactError, compactResult, currentModel, displayModel, modelSwitching, sessionStats, autoCompactionEnabled,
     slashCommands, slashCommandsLoading, queuedMessages,
-    notices, extensionDialog, waitingExtensionDialogCount, waitingCustomUis, longLivedCustomUis, extensionStatuses, extensionWidgets, extensionFooter, extensionHeader, respondToExtensionUi, sendExtensionCustomInput, resizeExtensionCustomUi,
+    notices, extensionDialog, waitingExtensionDialogCount, waitingCustomUis, longLivedCustomUis, extensionStatuses, extensionWidgets, extensionFooter, extensionHeader, respondToExtensionUi, sendExtensionCustomInput, resizeExtensionCustomUi, resizeExtensionFooter,
     webCardWaits, webCardFallbacks, webCardsRevision, answerWebCard, messageWebCard, fallBackWebCard, commandSessionId,
     isAutoModelSelection: isNew && newSessionModel === null,
     isAutoThinkingSelection: isNew && newSessionThinkingLevel === null,

@@ -78,15 +78,16 @@ import { cacheMissSummaryText, TRANSCRIPT_NOTICE_WARNING_COLOR, TranscriptNotice
 import { findChatScrollAnchor, type ChatScrollPosition } from "@/lib/chat-scroll-position";
 import { claimDoneChime, DONE_CHIME_SAME_EVENT_MS } from "@/lib/done-chime";
 import {
-  captureScrollDistance,
+  captureScrollAnchor,
   forgetRequestedCursor,
   getPromptAnchorSpacerHeight,
   getVisibleRenderWindow,
   isScrollAtTail,
   loadOlderHistoryPage,
   onHistorySentinel,
-  restoreScrollTop,
+  restoreScrollAnchor,
   VISIBLE_PAGE_SIZE,
+  type ScrollAnchor,
 } from "@/lib/chat-lazy-load";
 import { errorMessage } from "@/lib/errors";
 import { WebCardContext, type WebCardContextValue } from "@/components/web-card-context";
@@ -102,6 +103,8 @@ interface Props {
   sessionRunning?: boolean;
   newSessionCwd: string | null;
   newSessionDraftKey: string | null;
+  /** The chat's project (`workspaceKeyOf`), which a tool preset pick is remembered for. */
+  projectKey?: string | null;
   /** Shown above the composer while a fresh composer is still empty: where its session starts. */
   newSessionContextBar?: ReactNode;
   /** A fresh composer's model and reasoning picks, carried from the composer it replaces. */
@@ -320,7 +323,8 @@ function ProcessDetailsGroup({ messageCount, toolCallCount, durationMs, cost, ca
             <polyline points="4 2.5 7.5 6 4 9.5" />
           </svg>
           <span style={{ minWidth: 0, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
-            {parts.join(" · ")}
+            {/* Each part keeps its own direction: in Arabic a count would otherwise land beside the cost. */}
+            {parts.map((part, index) => <Fragment key={index}>{index > 0 && " · "}<bdi>{part}</bdi></Fragment>)}
             {cacheMissText && <span style={{ color: TRANSCRIPT_NOTICE_WARNING_COLOR }}>{` · ${cacheMissText}`}</span>}
           </span>
         </button>
@@ -346,7 +350,7 @@ function scrollParent(element: HTMLElement): HTMLElement | null {
 let composerFocusedOnPageLoad = false;
 const noop = () => {};
 
-export function ChatWindow({ session, searchTarget, onSearchTargetHandled, initialScrollPosition, onScrollPositionChange, sessionRunning, newSessionCwd, newSessionDraftKey, newSessionContextBar, initialNewSessionChoices, onNewSessionChoicesChange, onAgentEnd, onSessionEnded, onToolEnd, onAttentionNeeded, onSessionCreated, onSessionForked, panel = false, mobileMinimapOpen = false, onMobileMinimapClose, onSideSession, modelsRefreshKey, chatInputRef, onToolbarFeed, onLongLivedUiFeed, onSessionStatsPanelOpen, onOpenSettings, onOpenFile, onFilesUploaded, onOpenSubagent, quoteSelectionEnabled = false, initialPrompt, onInitialPromptConsumed, soundEnabled = true, onSoundToggle, playDoneSound = () => {}, unlockAudio, holdAudio }: Props) {
+export function ChatWindow({ session, searchTarget, onSearchTargetHandled, initialScrollPosition, onScrollPositionChange, sessionRunning, newSessionCwd, newSessionDraftKey, projectKey, newSessionContextBar, initialNewSessionChoices, onNewSessionChoicesChange, onAgentEnd, onSessionEnded, onToolEnd, onAttentionNeeded, onSessionCreated, onSessionForked, panel = false, mobileMinimapOpen = false, onMobileMinimapClose, onSideSession, modelsRefreshKey, chatInputRef, onToolbarFeed, onLongLivedUiFeed, onSessionStatsPanelOpen, onOpenSettings, onOpenFile, onFilesUploaded, onOpenSubagent, quoteSelectionEnabled = false, initialPrompt, onInitialPromptConsumed, soundEnabled = true, onSoundToggle, playDoneSound = () => {}, unlockAudio, holdAudio }: Props) {
   const { t } = useI18n();
   const isMobile = useIsMobile();
   const completionNotificationsEnabled = !isHiddenRelation(session?.relation);
@@ -423,7 +427,7 @@ export function ChatWindow({ session, searchTarget, onSearchTargetHandled, initi
     retryInfo, contextUsage, forkingEntryId,
     isCompacting, compactError, compactResult, displayModel: displayModelValue, modelSwitching, sessionStats,
     slashCommands, slashCommandsLoading, queuedMessages,
-    notices, extensionDialog, waitingExtensionDialogCount, waitingCustomUis, longLivedCustomUis, extensionStatuses, extensionWidgets, extensionFooter, extensionHeader, respondToExtensionUi, sendExtensionCustomInput, resizeExtensionCustomUi, setNoticePaused, addNotice,
+    notices, extensionDialog, waitingExtensionDialogCount, waitingCustomUis, longLivedCustomUis, extensionStatuses, extensionWidgets, extensionFooter, extensionHeader, respondToExtensionUi, sendExtensionCustomInput, resizeExtensionCustomUi, resizeExtensionFooter, setNoticePaused, addNotice,
     webCardWaits, webCardFallbacks, webCardsRevision, answerWebCard, messageWebCard, fallBackWebCard, commandSessionId,
     isAutoModelSelection,
     isAutoThinkingSelection,
@@ -441,7 +445,7 @@ export function ChatWindow({ session, searchTarget, onSearchTargetHandled, initi
     handleToolPresetChange, handleThinkingLevelChange, handleSetDefaultModel, handleSetDefaultThinkingLevel, loadSlashCommands, requestArgumentCompletions, loadAllModels,
     loadContext, activeLeafId,
   } = useAgentSession({
-    session, sessionRunning, newSessionCwd, newSessionDraftKey, initialNewSessionChoices, onNewSessionChoicesChange, onAgentEnd: wrappedOnAgentEnd, onSessionEnded, onToolEnd, onAttentionNeeded, onSessionCreated, onSessionForked, onSideSession,
+    session, sessionRunning, newSessionCwd, newSessionDraftKey, projectKey, initialNewSessionChoices, onNewSessionChoicesChange, onAgentEnd: wrappedOnAgentEnd, onSessionEnded, onToolEnd, onAttentionNeeded, onSessionCreated, onSessionForked, onSideSession,
     modelsRefreshKey, chatInputRef, onSessionStatsPanelOpen, onOpenSettings, t,
     ...toolbarReports,
     onPromptSent: anchorSentPrompt,
@@ -564,19 +568,6 @@ export function ChatWindow({ session, searchTarget, onSearchTargetHandled, initi
   // Only render the last N messages initially. When the user scrolls to the
   // top, load another page while keeping the scroll position stable.
   const [visibleCount, setVisibleCount] = useState(VISIBLE_PAGE_SIZE);
-  const [showSideContext, setShowSideContext] = useState(false);
-  useEffect(() => { setShowSideContext(false); }, [session?.id]);
-  const sideHistory = useMemo(
-    () => getSideChatHistoryState(messages, hasEarlierMessages, showSideContext),
-    [messages, hasEarlierMessages, showSideContext],
-  );
-  const toggleSideContext = useCallback(() => {
-    if (!showSideContext && scrollContainerRef.current) {
-      const container = scrollContainerRef.current;
-      prevScrollDistanceRef.current = captureScrollDistance(container.scrollHeight, container.scrollTop);
-    }
-    setShowSideContext((prev) => !prev);
-  }, [showSideContext, scrollContainerRef]);
   // State, not a ref: the sentinel can appear with nothing else changing (a
   // finished turn regrouped into more rows), and must get an observer then.
   const [sentinel, setSentinel] = useState<HTMLDivElement | null>(null);
@@ -585,7 +576,24 @@ export function ChatWindow({ session, searchTarget, onSearchTargetHandled, initi
   // one of them, and rows far off screen skip layout (useSkipOffscreenRows).
   const transcriptRowsRef = useRef<HTMLElement | null>(null);
   const attachTranscriptRows = useSkipOffscreenRows(transcriptRowsRef);
-  const prevScrollDistanceRef = useRef<number | null>(null);
+  // Where the reader is while rows above them are about to change (a page
+  // landing, the window widening, or side history opening), so they stay put.
+  const scrollAnchorRef = useRef<ScrollAnchor | null>(null);
+  const captureAnchor = useCallback(() => {
+    const container = scrollContainerRef.current;
+    const rows = transcriptRowsRef.current;
+    scrollAnchorRef.current = container && rows ? captureScrollAnchor(container, rows) : null;
+  }, [scrollContainerRef]);
+  const [showSideContext, setShowSideContext] = useState(false);
+  useEffect(() => { setShowSideContext(false); }, [session?.id]);
+  const sideHistory = useMemo(
+    () => getSideChatHistoryState(messages, hasEarlierMessages, showSideContext),
+    [messages, hasEarlierMessages, showSideContext],
+  );
+  const toggleSideContext = useCallback(() => {
+    if (!showSideContext) captureAnchor();
+    setShowSideContext((prev) => !prev);
+  }, [showSideContext, captureAnchor]);
   const loadingOlderRef = useRef(false);
   const restoreStartedRef = useRef(false);
   const pendingScrollRestoreRef = useRef(pendingScrollRestore);
@@ -719,8 +727,7 @@ export function ChatWindow({ session, searchTarget, onSearchTargetHandled, initi
       let found = history.entryIds.includes(searchTarget.entryId);
       if (!found && !sessionBusy && history.hasEarlierMessages && history.historyCursor && !loadingOlderRef.current) {
         loadingOlderRef.current = true;
-        const container = scrollContainerRef.current;
-        if (container) prevScrollDistanceRef.current = captureScrollDistance(container.scrollHeight, container.scrollTop);
+        captureAnchor();
         // ponytail: one extra page of 200 entries; deeper or other-branch hits just open the session.
         const context = await loadOlderPage(searchTarget.sessionId, history.historyCursor, { tail: 200, signal: controller.signal });
         loadingOlderRef.current = false;
@@ -728,7 +735,8 @@ export function ChatWindow({ session, searchTarget, onSearchTargetHandled, initi
       }
       if (controller.signal.aborted) return;
       if (found) {
-        prevScrollDistanceRef.current = null;
+        // The hit's own scroll takes the reader there.
+        scrollAnchorRef.current = null;
         setVisibleCount((current) => Math.max(current, (searchHistoryRef.current.entryIds.length + 200) * 2));
         setPendingSearchScroll(searchTarget);
       } else {
@@ -737,7 +745,7 @@ export function ChatWindow({ session, searchTarget, onSearchTargetHandled, initi
     };
     void locate();
     return () => controller.abort();
-  }, [searchTarget, loading, sessionBusy, loadOlderPage, onSearchTargetHandled, scrollContainerRef]);
+  }, [searchTarget, loading, sessionBusy, loadOlderPage, onSearchTargetHandled, captureAnchor]);
 
   useLayoutEffect(() => {
     if (!pendingSearchScroll || pendingSearchScroll !== searchTarget) return;
@@ -763,9 +771,8 @@ export function ChatWindow({ session, searchTarget, onSearchTargetHandled, initi
     if (!sentinel || !container) return;
     const observer = new IntersectionObserver(
       (entries) => onHistorySentinel(entries, {
-        container,
         loadingOlderRef,
-        prevScrollDistanceRef,
+        captureScrollAnchor: captureAnchor,
         requestedCursorRef,
         hasEarlierMessages: hasEarlierMessages && !sideHistory.collapsed,
         historyCursor,
@@ -777,7 +784,7 @@ export function ChatWindow({ session, searchTarget, onSearchTargetHandled, initi
     );
     observer.observe(sentinel);
     return () => observer.disconnect();
-  }, [sentinel, visibleCount, historyCursor, hasEarlierMessages, sideHistory.collapsed, session, loadOlderPage, sessionIdRef, scrollContainerRef]);
+  }, [sentinel, visibleCount, historyCursor, hasEarlierMessages, sideHistory.collapsed, session, loadOlderPage, sessionIdRef, scrollContainerRef, captureAnchor]);
 
   // Keep the rendered window at least as large as what's loaded, so prepended
   // (older) pages stay visible instead of being sliced off the top. A layout
@@ -787,32 +794,41 @@ export function ChatWindow({ session, searchTarget, onSearchTargetHandled, initi
     setVisibleCount((current) => Math.max(current, messages.length));
   }, [messages.length]);
 
-  // After visibleCount increases (more messages prepended), restore the
-  // scroll position so the viewport doesn't jump. Before paint: moving the
-  // scroll after the page has been painted is the jump itself.
+  // A page landing (the cursor moves) or the window widening puts the reader
+  // back where they were, before paint: moving the scroll after the rows above
+  // them have been painted is the jump itself. The landing itself must restore,
+  // not only the window's growth: a window wider than the loaded messages lands
+  // pages without growing. A landing whose rows are still sliced off widens the
+  // window in the next commit, so the anchor stays until it does.
+  const windowHoldsLoaded = visibleCount >= messages.length;
   useLayoutEffect(() => {
-    if (prevScrollDistanceRef.current == null) return;
+    const anchor = scrollAnchorRef.current;
+    if (!anchor) return;
     const container = scrollContainerRef.current;
-    if (!container) return;
-    container.scrollTop = restoreScrollTop(container.scrollHeight, prevScrollDistanceRef.current);
-    prevScrollDistanceRef.current = null;
-  }, [visibleCount, showSideContext, scrollContainerRef]);
+    const rows = transcriptRowsRef.current;
+    if (!container || !rows) return;
+    restoreScrollAnchor(container, rows, anchor);
+    if (windowHoldsLoaded) scrollAnchorRef.current = null;
+  }, [historyCursor, visibleCount, showSideContext, windowHoldsLoaded, scrollContainerRef]);
 
-  // While a page is in flight, follow the reader's own scrolling: re-capture
-  // the distance from the bottom, so the restore above holds what they are
-  // reading now, not the row that was at the top when the sentinel showed. Keyed
-  // on the sentinel (present whenever a restore can be pending), so the listener
-  // attaches once its container has rendered.
+  // While a page is in flight, follow the reader's own scrolling: note the row
+  // they are on now, so the landing holds that one and not the row that was at
+  // the top when the sentinel showed. Keyed on the sentinel (present whenever a
+  // landing can be pending), so the listener attaches once its container has
+  // rendered.
   useEffect(() => {
     const container = scrollContainerRef.current;
     if (!container) return;
     const track = () => {
-      if (prevScrollDistanceRef.current === null) return;
-      prevScrollDistanceRef.current = captureScrollDistance(container.scrollHeight, container.scrollTop);
+      if (scrollAnchorRef.current) captureAnchor();
     };
     container.addEventListener("scroll", track, { passive: true });
     return () => container.removeEventListener("scroll", track);
-  }, [sentinel, scrollContainerRef, session?.id]);
+  }, [sentinel, scrollContainerRef, session?.id, captureAnchor]);
+  // A pending anchor belongs to the session whose page was in flight.
+  useEffect(() => {
+    scrollAnchorRef.current = null;
+  }, [session?.id]);
   // Session stats for the toolbar's usage and Session info.
   // Compare scalar fields to avoid loops from new object identity each render.
   const statsKey = sessionStats
@@ -1635,6 +1651,7 @@ export function ChatWindow({ session, searchTarget, onSearchTargetHandled, initi
             statuses={extensionStatuses}
             widgets={extensionWidgets}
             footer={extensionFooter}
+            onFooterResize={resizeExtensionFooter}
             onCommand={handleSend}
             commandsDisabled={sessionBusy}
           />
