@@ -34,7 +34,7 @@ export type RecentSection = "today" | "yesterday" | "week" | "earlier";
 export const RECENT_SECTIONS: readonly RecentSection[] = ["today", "yesterday", "week", "earlier"];
 export type SidebarRowKind =
   | "pinned-header" | "session" | "pinned-more" | "group" | "group-more" | "group-empty"
-  | "recent-header" | "spacer" | "footer-open" | "footer-archived" | "archive-group" | "folder";
+  | "recent-header" | "spacer" | "footer-open" | "footer-archived" | "archive-group" | "folder" | "folder-more";
 
 /**
  * The sidebar's two row sizes, app/globals.css's --row-height and
@@ -47,7 +47,7 @@ export const ROW_SIZES: Record<SidebarLayout, { regular: number; compact: number
 };
 
 function rowHeightsFor({ regular, compact }: { regular: number; compact: number }): Record<SidebarRowKind, number> {
-  return { "pinned-header": regular, session: regular, "pinned-more": compact, group: regular, "group-more": compact, "group-empty": regular, "recent-header": regular, spacer: 8, "footer-open": regular, "footer-archived": regular, "archive-group": regular, folder: regular };
+  return { "pinned-header": regular, session: regular, "pinned-more": compact, group: regular, "group-more": compact, "group-empty": regular, "recent-header": regular, spacer: 8, "footer-open": regular, "footer-archived": regular, "archive-group": regular, folder: regular, "folder-more": compact };
 }
 
 /**
@@ -64,6 +64,8 @@ export const SIDEBAR_ROW_HEIGHTS: Record<SidebarLayout, Record<SidebarRowKind, n
 export const GROUP_VISIBLE_LIMIT = 6;
 /** Default max folders shown in a project group before "show more" folds older ones. */
 export const FOLDER_VISIBLE_LIMIT = 2;
+/** Default max sessions shown inside an expanded folder before "show more" folds older ones. */
+export const FOLDER_SESSION_VISIBLE_LIMIT = 2;
 export const PINNED_VISIBLE_LIMIT = 8;
 /** How many more families each "show more" click reveals. */
 export const SHOW_MORE_STEP = 20;
@@ -86,6 +88,7 @@ export type SidebarRow =
   | { kind: "session"; key: string; family: SessionFamily; context: SessionRowContext; project: SidebarProject; status: SidebarFamilyStatus; folderId?: string }
   /** A user-made session folder ("分组") inside an open project group. */
   | { kind: "folder"; key: string; folderId: string; name: string; project: SidebarProject; expanded: boolean; count: number; running: number; unread: number }
+  | { kind: "folder-more"; key: string; folderId: string; moreKey: string; hidden: number; canShowLess: boolean; nextShown: number }
   | { kind: "pinned-more"; key: "pinned-more"; hidden: number; canShowLess: boolean; nextShown: number }
   | { kind: "group"; key: string; project: SidebarProject; expanded: boolean; running: number; awaiting: number; unread: number }
   | { kind: "group-more"; key: string; projectKey: string; hidden: number; canShowLess: boolean; nextShown: number }
@@ -806,10 +809,28 @@ export function buildSessionTree(input: SessionTreeInput): SessionTreeModel {
             expanded: folderExpanded, count: members.length, running: folderRunning, unread: folderUnread,
           });
           if (folderExpanded) {
-            for (const family of members) {
+            const folderMoreKey = folderExpansionKey(folder.id);
+            const { visible, revealed: folderRevealed, nextShown: folderNextShown } = visibleFamilies(
+              members,
+              FOLDER_SESSION_VISIBLE_LIMIT,
+              shownMoreFor(input.moreShown, folderMoreKey),
+              input,
+            );
+            for (const family of visible) {
               const row = sessionRow(family, "group", project, input);
               if (row.kind === "session") row.folderId = folder.id;
               rows.push(row);
+            }
+            const folderMore = moreRowState(members.length, visible.length, folderRevealed);
+            if (folderMore) {
+              rows.push({
+                kind: "folder-more",
+                key: `more:${folderMoreKey}`,
+                folderId: folder.id,
+                moreKey: folderMoreKey,
+                ...folderMore,
+                nextShown: folderNextShown,
+              });
             }
           }
         }
@@ -1043,7 +1064,7 @@ export interface GroupBlock { key: string; pinned: boolean; top: number; bottom:
 
 /** A row that belongs to the group above it. */
 function isGroupMemberRow(row: SidebarRow): boolean {
-  return row.kind === "group-more" || row.kind === "group-empty" || row.kind === "folder" || (row.kind === "session" && row.context === "group");
+  return row.kind === "group-more" || row.kind === "group-empty" || row.kind === "folder" || row.kind === "folder-more" || (row.kind === "session" && row.context === "group");
 }
 
 /** The group blocks of `rows`, top to bottom. */

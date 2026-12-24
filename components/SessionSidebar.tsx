@@ -2581,8 +2581,9 @@ export function SessionSidebar({ selectedSessionId, onSelectSession, onSelectSid
   // or running later never shifts it.
   const handleShowMore = useCallback((key: string) => {
     const row = model.rows.find((item) => (item.kind === "group-more" && item.projectKey === key)
+      || (item.kind === "folder-more" && item.moreKey === key)
       || (item.kind === "pinned-more" && key === PINNED_MORE_KEY));
-    if (row?.kind !== "group-more" && row?.kind !== "pinned-more") return;
+    if (row?.kind !== "group-more" && row?.kind !== "folder-more" && row?.kind !== "pinned-more") return;
     setMoreShown((prev) => showMoreFamilies(prev, key, row.nextShown));
   }, [model.rows]);
   const handleShowLess = useCallback((key: string) => {

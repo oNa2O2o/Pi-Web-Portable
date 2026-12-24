@@ -947,6 +947,10 @@ a.session-tree-main {
   font-size: 11px;
 }
 
+.session-tree-more.is-in-folder {
+  padding-left: calc(var(--session-tree-inset-left) + 34px);
+}
+
 /* "No sessions yet" and an unpinned group's "Pin to keep" side by side. */
 .session-tree-group-empty-label {
   flex: 0 1 auto;

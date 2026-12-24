@@ -1412,10 +1412,19 @@ const PlainRowView = memo(function PlainRowView({
       );
     }
     case "pinned-more":
-    case "group-more": {
-      const moreKey = row.kind === "pinned-more" ? PINNED_MORE_KEY : row.projectKey;
+    case "group-more":
+    case "folder-more": {
+      const moreKey = row.kind === "pinned-more"
+        ? PINNED_MORE_KEY
+        : row.kind === "folder-more"
+          ? row.moreKey
+          : row.projectKey;
       return (
-        <div className="session-tree-row session-tree-more" style={style} data-row-key={row.key}>
+        <div
+          className={row.kind === "folder-more" ? "session-tree-row session-tree-more is-in-folder" : "session-tree-row session-tree-more"}
+          style={style}
+          data-row-key={row.key}
+        >
           {row.hidden > 0 && (
             <button
               type="button"
