@@ -47,7 +47,7 @@ const noUnitCutEllipsis = {
 const eslintConfig = [
   // demo/ is a separate Next.js project with its own lint config.
   // site/scene/dist/ is the home page scene's generated bundle.
-  { ignores: ["demo/**", ".claude/**", "site/scene/dist/**", "portable/.build-stage/**", "portable/dist/**"] },
+  { ignores: ["demo/**", ".claude/**", "site/scene/dist/**", "portable/.build-stage/**", "portable/dist/**", "portable/plugins/agent-purge/**"] },
   ...coreWebVitals,
   ...typescript,
   {

@@ -231,6 +231,24 @@ npm run test:models
 - 节点优选依赖另行运行的本地 `gh-turbo`（管理端口 18080、分流端口 18110），支持 Google / GPT 独立测速和切换。不得随包分发个人节点配置，未主动绑定时不改写 Pi Web 代理设置。
 - 输入框旁显示已连接的 Codex 账号额度和本会话最近一次 GPT 请求的 Token 用量，两者分开显示。通过同源 Pi Web 接口查询，不保存凭据。
 
+## 2026-12-24：上游 0.25.0、文件夹默认显示最新 2 条与自动更新网络优化（便携版 1.14.0）
+
+- 合并上游 Pi Web `0.25.0`（pi `1.11.0`、Next `16.5.1`、依赖不变）：就地折叠长思考/工具卡/代码块、
+  `entry labels` 展示、i18n/KaTeX 按需懒加载、命令输出增量推送、跨版本页面自动重载、启动前 fail-closed
+  轮换 `.next/prerender-manifest.json` 与 `.next/server/preview-props.json` 等。保持删除上游桌面
+  workflow，全部本地定制（含 1.13.0 内置 `agent-purge` 插件与 21 套人设）完整保留。
+- 左侧会话树文件夹展开默认只显示最新 2 条会话（`FOLDER_SESSION_VISIBLE_LIMIT = 2`），其余折叠为缩进的
+  `folder-more`「显示更多 / 收起」行；运行中、未读或当前选中的较旧会话仍保持可见；收起文件夹后自动重置
+  展开窗口，再次打开恢复默认 2 条。
+- 便携版自动更新网络优化（`portable/launcher/Program.cs` 与 `lib/app-control.ts`）：
+  - 启动器按优先级自动路由外网请求并粘性缓存可用通道：环境变量代理 → `~/.pi/agent/settings.json` 的
+    `httpProxy` → Windows 系统代理 → 本机常见存活代理端口探测（10808/10809/7897/7890/18110/2080/20171/1080）
+    → 直连回退；本地回环健康探测强制直连（`UseProxy = false`）。
+  - 下载移除 30 秒总超时误杀，改为响应头 45s / 读空闲 45s / 总时长 30m 分离超时 + 手动重定向跟踪 + HTTP
+    `Range` 断点续传（`.part` 临时文件）与进度感知路由切换，`--self-test` 包含本地断点续传自测。
+  - `github.com/releases/latest` 与资产存在性检查改用 `AllowAutoRedirect = false` 直读 302 跳转头并加
+    瞬时错误自动重试，避免单次闪断跌落受限 REST API 触发 403。
+
 ## 已有行为
 
 - 保留 `scripts/patch-pi-retry.mjs` 的临时网关错误重试及其回归测试。

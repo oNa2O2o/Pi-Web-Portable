@@ -6,6 +6,15 @@ selected model when editing/resending a failed prompt. `build` and
 `build:portable` run the required SDK/session regression checks before compiling.
 
 The portable version and Pi Web application version are separate. Portable
+1.14.0 bundles Pi Web 0.25.0 (pi 1.11.0, Next 16.5.1): in-place folding for
+long thinking/tool cards/code blocks, entry labels, lazy i18n and KaTeX,
+streaming tool output deltas, and fail-closed preview secret rotation; expands
+sidebar session folders to the latest 2 sessions by default with an indented
+Show more/Show less toggle; and hardens Windows auto-update networking with
+automatic proxy/direct route fallback, HTTP Range resume downloads, separated
+timeouts, and redirect-based release lookup retries. Portable
+1.13.0 bundles Pi Web 0.24.1 and the `agent-purge` extension with 21 personas
+and quick toggle UI. Portable
 1.11.2 adds a Google/GPT proxy selector (requires a separate local `gh-turbo`
 engine on port 18080 and a split proxy on port 18110) and an OpenAI composer
 badge showing Codex allowance and recent GPT token usage. The engine and node
