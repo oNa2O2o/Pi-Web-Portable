@@ -6,6 +6,7 @@ using System.IO;
 using System.IO.Compression;
 using System.Net;
 using System.Net.Http;
+using System.Net.Http.Headers;
 using System.Net.Sockets;
 using System.Security.Cryptography;
 using System.Text;
@@ -27,6 +28,8 @@ internal static class Program
     private static readonly string ManifestPath = Path.Combine(Root, "portable-manifest.json");
     private static readonly JavaScriptSerializer Json = new JavaScriptSerializer();
     private static bool NonInteractive;
+    private static NetworkRoute PreferredRoute;
+    private static readonly int[] CommonLocalProxyPorts = { 10808, 10809, 7897, 7890, 18110, 2080, 20171, 1080 };
     private static readonly string[] ManagedEntries =
     {
         "app",
@@ -46,7 +49,7 @@ internal static class Program
             var portArgument = GetArg(args, "--port");
             if (portArgument != null && (!int.TryParse(portArgument, out Port) || Port < 1 || Port > 65535))
                 throw new ArgumentException("Invalid --port.");
-            ServicePointManager.SecurityProtocol = SecurityProtocolType.Tls12;
+            ConfigureNetworkDefaults();
 
             if (HasArg(args, "--self-test")) return SelfTest();
             if (HasArg(args, "--stop")) return StopManagedServer();
@@ -97,6 +100,7 @@ internal static class Program
         {
             EnsureCompatibleRuntime(Root);
             SelfTestArchiveExtraction();
+            SelfTestDownloadResume();
         }
         catch (Exception error)
         {
@@ -335,7 +339,7 @@ internal static class Program
     {
         try
         {
-            using (var client = NewHttpClient(5000))
+            using (var client = NewLoopbackHttpClient(5000))
             using (var response = client.GetAsync(url).Result)
             {
                 return response.IsSuccessStatusCode
@@ -440,7 +444,7 @@ internal static class Program
         }
         catch (Exception error)
         {
-            Log("Release lookup via github.com failed, trying the API: " + error.Message);
+            Log("Release lookup via github.com failed, trying the API: " + DescribeError(error));
         }
         return GetLatestReleaseFromApi(manifest);
     }
@@ -448,19 +452,11 @@ internal static class Program
     private static ReleaseInfo GetLatestReleaseFromWeb(Manifest manifest)
     {
         var baseUrl = "https://github.com/" + manifest.Repository + "/releases";
-        string tag;
-        using (var client = NewHttpClient(20000))
-        using (var request = new HttpRequestMessage(HttpMethod.Head, baseUrl + "/latest"))
-        using (var response = client.SendAsync(request).Result)
+        var tag = ExecuteWithRoutes("lookup latest release", delegate(NetworkRoute route)
         {
-            response.EnsureSuccessStatusCode();
-            var finalPath = response.RequestMessage.RequestUri.AbsolutePath;
-            var marker = "/releases/tag/";
-            var index = finalPath.IndexOf(marker, StringComparison.OrdinalIgnoreCase);
-            if (index < 0) return null;
-            tag = Uri.UnescapeDataString(finalPath.Substring(index + marker.Length).Trim('/'));
-        }
-        if (!tag.StartsWith("portable-v", StringComparison.OrdinalIgnoreCase)) return null;
+            return FetchLatestTagNoRedirect(baseUrl + "/latest", route);
+        });
+        if (string.IsNullOrEmpty(tag) || !tag.StartsWith("portable-v", StringComparison.OrdinalIgnoreCase)) return null;
 
         var download = baseUrl + "/download/" + Uri.EscapeDataString(tag) + "/";
         var result = new ReleaseInfo
@@ -474,60 +470,127 @@ internal static class Program
         return result;
     }
 
+    private static string FetchLatestTagNoRedirect(string latestUrl, NetworkRoute route)
+    {
+        var methods = new[] { HttpMethod.Head, HttpMethod.Get };
+        Exception lastError = null;
+        foreach (var method in methods)
+        {
+            try
+            {
+                using (var client = NewRouteHttpClient(route, 20000, false))
+                using (var request = new HttpRequestMessage(method, latestUrl))
+                using (var response = client.SendAsync(request, HttpCompletionOption.ResponseHeadersRead).Result)
+                {
+                    var code = (int)response.StatusCode;
+                    if (code == 404) return null;
+                    if (method == HttpMethod.Head && (code == 405 || code == 501)) continue;
+                    string target = null;
+                    if (code >= 300 && code < 400 && response.Headers.Location != null)
+                    {
+                        target = response.Headers.Location.IsAbsoluteUri
+                            ? response.Headers.Location.AbsolutePath
+                            : response.Headers.Location.OriginalString;
+                    }
+                    else if (response.IsSuccessStatusCode && response.RequestMessage != null && response.RequestMessage.RequestUri != null)
+                    {
+                        target = response.RequestMessage.RequestUri.AbsolutePath;
+                    }
+                    else
+                    {
+                        throw new HttpRequestException("GitHub returned HTTP " + code + ".");
+                    }
+                    return ExtractReleaseTagFromPath(target);
+                }
+            }
+            catch (Exception error)
+            {
+                lastError = error;
+                if (method == HttpMethod.Head) continue;
+                throw;
+            }
+        }
+        if (lastError != null) throw lastError;
+        return null;
+    }
+
+    private static string ExtractReleaseTagFromPath(string path)
+    {
+        if (string.IsNullOrEmpty(path)) return null;
+        var clean = path;
+        var queryIndex = clean.IndexOf('?');
+        if (queryIndex >= 0) clean = clean.Substring(0, queryIndex);
+        var hashIndex = clean.IndexOf('#');
+        if (hashIndex >= 0) clean = clean.Substring(0, hashIndex);
+        var marker = "/releases/tag/";
+        var index = clean.IndexOf(marker, StringComparison.OrdinalIgnoreCase);
+        if (index < 0) return null;
+        var raw = clean.Substring(index + marker.Length).Trim('/');
+        if (string.IsNullOrEmpty(raw)) return null;
+        return Uri.UnescapeDataString(raw);
+    }
+
     private static bool UrlExists(string url)
     {
-        using (var client = NewHttpClient(20000))
-        using (var request = new HttpRequestMessage(HttpMethod.Head, url))
-        using (var response = client.SendAsync(request, HttpCompletionOption.ResponseHeadersRead).Result)
+        return ExecuteWithRoutes("check release asset", delegate(NetworkRoute route)
         {
-            if (response.StatusCode == HttpStatusCode.NotFound) return false;
-            response.EnsureSuccessStatusCode();
-            return true;
-        }
+            using (var client = NewRouteHttpClient(route, 20000, false))
+            using (var request = new HttpRequestMessage(HttpMethod.Head, url))
+            using (var response = client.SendAsync(request, HttpCompletionOption.ResponseHeadersRead).Result)
+            {
+                var code = (int)response.StatusCode;
+                if (code == 404) return false;
+                if (code >= 200 && code < 400) return true;
+                throw new HttpRequestException("GitHub returned HTTP " + code + " for asset check.");
+            }
+        });
     }
 
     private static ReleaseInfo GetLatestReleaseFromApi(Manifest manifest)
     {
         var endpoint = "https://api.github.com/repos/" + manifest.Repository + "/releases?per_page=100";
-        using (var client = NewHttpClient(20000))
-        using (var request = new HttpRequestMessage(HttpMethod.Get, endpoint))
+        return ExecuteWithRoutes("lookup release via API", delegate(NetworkRoute route)
         {
-            var token = Environment.GetEnvironmentVariable("GITHUB_TOKEN");
-            if (string.IsNullOrEmpty(token)) token = Environment.GetEnvironmentVariable("GH_TOKEN");
-            if (!string.IsNullOrEmpty(token)) request.Headers.TryAddWithoutValidation("Authorization", "Bearer " + token);
-            using (var response = client.SendAsync(request).Result)
+            using (var client = NewRouteHttpClient(route, 25000, true))
+            using (var request = new HttpRequestMessage(HttpMethod.Get, endpoint))
             {
-                response.EnsureSuccessStatusCode();
-                var json = response.Content.ReadAsStringAsync().Result;
-                var releases = Json.DeserializeObject(json) as object[];
-                if (releases == null) return null;
-
-                ReleaseInfo best = null;
-                foreach (var releaseItem in releases)
+                var token = Environment.GetEnvironmentVariable("GITHUB_TOKEN");
+                if (string.IsNullOrEmpty(token)) token = Environment.GetEnvironmentVariable("GH_TOKEN");
+                if (!string.IsNullOrEmpty(token)) request.Headers.TryAddWithoutValidation("Authorization", "Bearer " + token);
+                using (var response = client.SendAsync(request).Result)
                 {
-                    var root = releaseItem as Dictionary<string, object>;
-                    if (root == null || GetBool(root, "draft", false) || GetBool(root, "prerelease", false)) continue;
-                    var tag = root.ContainsKey("tag_name") ? root["tag_name"] as string : null;
-                    if (string.IsNullOrEmpty(tag) || !tag.StartsWith("portable-v", StringComparison.OrdinalIgnoreCase)) continue;
+                    response.EnsureSuccessStatusCode();
+                    var json = response.Content.ReadAsStringAsync().Result;
+                    var releases = Json.DeserializeObject(json) as object[];
+                    if (releases == null) return null;
 
-                    var result = new ReleaseInfo { Version = ExtractVersion(tag) };
-                    var assets = root.ContainsKey("assets") ? root["assets"] as object[] : null;
-                    if (assets == null) continue;
-                    foreach (var item in assets)
+                    ReleaseInfo best = null;
+                    foreach (var releaseItem in releases)
                     {
-                        var asset = item as Dictionary<string, object>;
-                        if (asset == null) continue;
-                        var name = asset.ContainsKey("name") ? asset["name"] as string : null;
-                        var url = asset.ContainsKey("browser_download_url") ? asset["browser_download_url"] as string : null;
-                        if (string.Equals(name, manifest.AssetName, StringComparison.OrdinalIgnoreCase)) result.ArchiveUrl = url;
-                        if (string.Equals(name, manifest.AssetName + ".sha256", StringComparison.OrdinalIgnoreCase)) result.ChecksumUrl = url;
+                        var root = releaseItem as Dictionary<string, object>;
+                        if (root == null || GetBool(root, "draft", false) || GetBool(root, "prerelease", false)) continue;
+                        var tag = root.ContainsKey("tag_name") ? root["tag_name"] as string : null;
+                        if (string.IsNullOrEmpty(tag) || !tag.StartsWith("portable-v", StringComparison.OrdinalIgnoreCase)) continue;
+
+                        var result = new ReleaseInfo { Version = ExtractVersion(tag) };
+                        var assets = root.ContainsKey("assets") ? root["assets"] as object[] : null;
+                        if (assets == null) continue;
+                        foreach (var item in assets)
+                        {
+                            var asset = item as Dictionary<string, object>;
+                            if (asset == null) continue;
+                            var name = asset.ContainsKey("name") ? asset["name"] as string : null;
+                            var url = asset.ContainsKey("browser_download_url") ? asset["browser_download_url"] as string : null;
+                            if (string.Equals(name, manifest.AssetName, StringComparison.OrdinalIgnoreCase)) result.ArchiveUrl = url;
+                            if (string.Equals(name, manifest.AssetName + ".sha256", StringComparison.OrdinalIgnoreCase)) result.ChecksumUrl = url;
+                        }
+                        if (string.IsNullOrEmpty(result.ArchiveUrl) || string.IsNullOrEmpty(result.ChecksumUrl)) continue;
+                        if (best == null || CompareVersions(result.Version, best.Version) > 0) best = result;
                     }
-                    if (string.IsNullOrEmpty(result.ArchiveUrl) || string.IsNullOrEmpty(result.ChecksumUrl)) continue;
-                    if (best == null || CompareVersions(result.Version, best.Version) > 0) best = result;
+                    return best;
                 }
-                return best;
             }
-        }
+        });
     }
 
     private static string DownloadVerifiedArchive(ReleaseInfo release)
@@ -857,7 +920,7 @@ internal static class Program
     private static bool HasRunningSessions()
     {
         if (!IsPortListening()) return false;
-        using (var client = NewHttpClient(15000))
+        using (var client = NewLoopbackHttpClient(15000))
         using (var response = client.GetAsync("http://" + Host + ":" + Port + "/api/agent/running").Result)
         {
             response.EnsureSuccessStatusCode();
@@ -922,50 +985,494 @@ internal static class Program
         catch { }
     }
 
-    private static HttpClient NewHttpClient(int timeout)
+    private static void ConfigureNetworkDefaults()
     {
-        var client = new HttpClient { Timeout = TimeSpan.FromMilliseconds(timeout) };
+        try
+        {
+            ServicePointManager.SecurityProtocol = SecurityProtocolType.Tls12 | (SecurityProtocolType)12288;
+        }
+        catch
+        {
+            ServicePointManager.SecurityProtocol = SecurityProtocolType.Tls12;
+        }
+        ServicePointManager.DefaultConnectionLimit = 16;
+        ServicePointManager.Expect100Continue = false;
+        ServicePointManager.MaxServicePointIdleTime = 60000;
+    }
+
+    private static HttpClient NewLoopbackHttpClient(int timeoutMs)
+    {
+        var handler = new HttpClientHandler { UseProxy = false };
+        var client = new HttpClient(handler) { Timeout = TimeSpan.FromMilliseconds(timeoutMs) };
+        client.DefaultRequestHeaders.UserAgent.ParseAdd("Pi-Web-Portable/1.0");
+        return client;
+    }
+
+    private static HttpClient NewRouteHttpClient(NetworkRoute route, int timeoutMs, bool allowAutoRedirect)
+    {
+        var handler = new HttpClientHandler
+        {
+            AllowAutoRedirect = allowAutoRedirect,
+            AutomaticDecompression = DecompressionMethods.GZip | DecompressionMethods.Deflate,
+        };
+        if (route == null || route.UseSystemProxy)
+        {
+            handler.UseProxy = true;
+        }
+        else if (!route.UseProxy)
+        {
+            handler.UseProxy = false;
+        }
+        else
+        {
+            handler.UseProxy = true;
+            var proxy = new WebProxy(route.ProxyUri, true);
+            if (!string.IsNullOrEmpty(route.ProxyUri.UserInfo))
+            {
+                var parts = route.ProxyUri.UserInfo.Split(new[] { ':' }, 2);
+                var user = Uri.UnescapeDataString(parts[0]);
+                var pass = parts.Length > 1 ? Uri.UnescapeDataString(parts[1]) : "";
+                proxy.Credentials = new NetworkCredential(user, pass);
+            }
+            handler.Proxy = proxy;
+        }
+
+        var client = new HttpClient(handler)
+        {
+            Timeout = timeoutMs <= 0 ? Timeout.InfiniteTimeSpan : TimeSpan.FromMilliseconds(timeoutMs),
+        };
         client.DefaultRequestHeaders.UserAgent.ParseAdd("Pi-Web-Portable/1.0");
         client.DefaultRequestHeaders.Accept.ParseAdd("application/vnd.github+json");
         return client;
     }
 
+    private static List<NetworkRoute> BuildNetworkRoutes(string targetUrl)
+    {
+        Uri targetUri;
+        if (Uri.TryCreate(targetUrl, UriKind.Absolute, out targetUri) && targetUri.IsLoopback)
+        {
+            return new List<NetworkRoute> { NetworkRoute.Direct() };
+        }
+
+        var routes = new List<NetworkRoute>();
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        Action<NetworkRoute> add = delegate(NetworkRoute candidate)
+        {
+            if (candidate == null || !seen.Add(candidate.Key)) return;
+            routes.Add(candidate);
+        };
+
+        if (PreferredRoute != null) add(PreferredRoute);
+
+        // 1. Explicit proxy environment variables (HTTPS_PROXY / HTTP_PROXY / ALL_PROXY).
+        foreach (var name in new[] { "HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy", "ALL_PROXY", "all_proxy" })
+        {
+            var proxyUri = ParseHttpProxyUri(Environment.GetEnvironmentVariable(name));
+            if (proxyUri != null) add(NetworkRoute.Proxy("env " + name + " (" + FormatProxyHost(proxyUri) + ")", proxyUri));
+        }
+
+        // 2. Pi Web's configured httpProxy in ~/.pi/agent/settings.json.
+        var configuredProxy = ReadPiSettingsHttpProxy();
+        if (configuredProxy != null) add(NetworkRoute.Proxy("pi-settings (" + FormatProxyHost(configuredProxy) + ")", configuredProxy));
+
+        // 3. Windows system proxy if configured for GitHub.
+        var systemProxyUri = GetSystemProxyForGitHub();
+        if (systemProxyUri != null)
+        {
+            add(NetworkRoute.Proxy("system proxy (" + FormatProxyHost(systemProxyUri) + ")", systemProxyUri));
+        }
+
+        // 4. Live common local proxy ports (e.g. v2rayN 10808, Clash 7890/7897, gh-turbo 18110).
+        foreach (var port in CommonLocalProxyPorts)
+        {
+            if (!IsLocalPortListening(port)) continue;
+            var localProxy = new Uri("http://127.0.0.1:" + port + "/");
+            add(NetworkRoute.Proxy("local proxy 127.0.0.1:" + port, localProxy));
+        }
+
+        // 5. Direct connection fallback.
+        add(NetworkRoute.Direct());
+        return routes;
+    }
+
+    private static Uri ParseHttpProxyUri(string raw)
+    {
+        if (string.IsNullOrWhiteSpace(raw)) return null;
+        var text = raw.Trim();
+        if (text.IndexOf("://", StringComparison.Ordinal) < 0) text = "http://" + text;
+        Uri uri;
+        if (!Uri.TryCreate(text, UriKind.Absolute, out uri)) return null;
+        if (!string.Equals(uri.Scheme, "http", StringComparison.OrdinalIgnoreCase)
+            && !string.Equals(uri.Scheme, "https", StringComparison.OrdinalIgnoreCase))
+            return null;
+        if (string.IsNullOrEmpty(uri.Host) || uri.Port <= 0) return null;
+        return uri;
+    }
+
+    private static string FormatProxyHost(Uri proxyUri)
+    {
+        return proxyUri.Host + ":" + proxyUri.Port;
+    }
+
+    private static Uri ReadPiSettingsHttpProxy()
+    {
+        try
+        {
+            var agentDir = Environment.GetEnvironmentVariable("PI_CODING_AGENT_DIR");
+            if (string.IsNullOrWhiteSpace(agentDir))
+            {
+                var home = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+                if (string.IsNullOrWhiteSpace(home)) return null;
+                agentDir = Path.Combine(home, ".pi", "agent");
+            }
+            var settingsPath = Path.Combine(agentDir, "settings.json");
+            if (!File.Exists(settingsPath)) return null;
+            var raw = File.ReadAllText(settingsPath, Encoding.UTF8).TrimStart('\uFEFF');
+            var values = Json.DeserializeObject(raw) as Dictionary<string, object>;
+            if (values == null || !values.ContainsKey("httpProxy")) return null;
+            return ParseHttpProxyUri(values["httpProxy"] as string);
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
+    private static Uri GetSystemProxyForGitHub()
+    {
+        try
+        {
+            var proxy = WebRequest.GetSystemWebProxy();
+            if (proxy == null) return null;
+            var probe = new Uri("https://github.com/");
+            if (proxy.IsBypassed(probe)) return null;
+            var resolved = proxy.GetProxy(probe);
+            if (resolved == null || string.Equals(resolved.Host, probe.Host, StringComparison.OrdinalIgnoreCase)) return null;
+            return ParseHttpProxyUri(resolved.AbsoluteUri);
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
+    private static bool IsLocalPortListening(int port)
+    {
+        try
+        {
+            using (var client = new TcpClient())
+            {
+                var task = client.ConnectAsync("127.0.0.1", port);
+                return task.Wait(150) && client.Connected;
+            }
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
+    private static T ExecuteWithRoutes<T>(string operation, Func<NetworkRoute, T> action)
+    {
+        var routes = BuildNetworkRoutes("https://github.com/");
+        Exception lastError = null;
+        foreach (var route in routes)
+        {
+            for (var attempt = 0; attempt < 2; attempt++)
+            {
+                try
+                {
+                    var result = action(route);
+                    if (PreferredRoute == null || !string.Equals(PreferredRoute.Key, route.Key, StringComparison.OrdinalIgnoreCase))
+                    {
+                        PreferredRoute = route;
+                        Log("Update network route selected: " + route.Name + ".");
+                    }
+                    return result;
+                }
+                catch (Exception error)
+                {
+                    lastError = error;
+                    Log("Route " + route.Name + " failed during " + operation + " (attempt " + (attempt + 1) + "): " + DescribeError(error));
+                    if (attempt == 0) Thread.Sleep(500);
+                }
+            }
+        }
+        throw lastError ?? new IOException("All update network routes failed during " + operation + ".");
+    }
+
+    private static string DescribeError(Exception error)
+    {
+        var current = error;
+        var agg = current as AggregateException;
+        if (agg != null)
+        {
+            agg = agg.Flatten();
+            if (agg.InnerExceptions.Count > 0) current = agg.InnerExceptions[0];
+        }
+        while (current.InnerException != null) current = current.InnerException;
+        return current.GetType().Name + ": " + current.Message;
+    }
+
+    private static HttpResponseMessage SendFollowingRedirects(
+        HttpClient client,
+        string url,
+        long rangeFrom,
+        CancellationToken headersToken)
+    {
+        var currentUrl = url;
+        for (var hops = 0; hops <= 8; hops++)
+        {
+            var request = new HttpRequestMessage(HttpMethod.Get, currentUrl);
+            if (rangeFrom > 0) request.Headers.Range = new RangeHeaderValue(rangeFrom, null);
+            var response = client.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, headersToken).GetAwaiter().GetResult();
+            var code = (int)response.StatusCode;
+            if (code == 301 || code == 302 || code == 303 || code == 307 || code == 308)
+            {
+                var location = response.Headers.Location;
+                response.Dispose();
+                if (location == null) throw new HttpRequestException("Redirect response missing Location header.");
+                currentUrl = location.IsAbsoluteUri
+                    ? location.AbsoluteUri
+                    : new Uri(new Uri(currentUrl), location).AbsoluteUri;
+                continue;
+            }
+            return response;
+        }
+        throw new HttpRequestException("Too many redirects while downloading update.");
+    }
+
     private static void DownloadFile(string url, string destination)
     {
-        for (var attempt = 0; ; attempt++)
+        var partPath = destination + ".part";
+        TryDelete(partPath);
+        var routes = BuildNetworkRoutes(url);
+        var routeIndex = 0;
+        var stalledOnRoute = 0;
+        var totalAttempts = 0;
+        var overallDeadline = DateTime.UtcNow.AddMinutes(30);
+        Exception lastError = null;
+
+        try
+        {
+            while (DateTime.UtcNow < overallDeadline && totalAttempts < 24)
+            {
+                var route = routes[routeIndex % routes.Count];
+                totalAttempts++;
+                var existingBefore = File.Exists(partPath) ? new FileInfo(partPath).Length : 0L;
+                long gained = 0;
+                try
+                {
+                    using (var client = NewRouteHttpClient(route, 0, false))
+                    using (var headerCts = new CancellationTokenSource(TimeSpan.FromSeconds(45)))
+                    using (var response = SendFollowingRedirects(client, url, existingBefore, headerCts.Token))
+                    {
+                        var status = response.StatusCode;
+                        if (status == HttpStatusCode.RequestedRangeNotSatisfiable && existingBefore > 0)
+                        {
+                            var totalFrom416 = response.Content.Headers.ContentRange != null
+                                ? response.Content.Headers.ContentRange.Length
+                                : null;
+                            if (totalFrom416.HasValue && totalFrom416.Value == existingBefore)
+                            {
+                                MovePartToDestination(partPath, destination);
+                                return;
+                            }
+                            TryDelete(partPath);
+                            throw new IOException("Server rejected range offset " + existingBefore + "; restarting download.");
+                        }
+
+                        response.EnsureSuccessStatusCode();
+
+                        var append = false;
+                        long expectedTotal = -1;
+                        if (status == HttpStatusCode.PartialContent && existingBefore > 0)
+                        {
+                            var range = response.Content.Headers.ContentRange;
+                            if (range != null && range.From.HasValue && range.From.Value == existingBefore)
+                            {
+                                append = true;
+                                if (range.Length.HasValue) expectedTotal = range.Length.Value;
+                            }
+                            else
+                            {
+                                TryDelete(partPath);
+                                existingBefore = 0;
+                            }
+                        }
+                        else
+                        {
+                            existingBefore = 0;
+                            if (response.Content.Headers.ContentLength.HasValue)
+                            {
+                                expectedTotal = response.Content.Headers.ContentLength.Value;
+                            }
+                        }
+
+                        var mode = append ? FileMode.Append : FileMode.Create;
+                        using (var input = response.Content.ReadAsStreamAsync().GetAwaiter().GetResult())
+                        using (var output = new FileStream(partPath, mode, FileAccess.Write, FileShare.None, 81920))
+                        {
+                            var buffer = new byte[81920];
+                            while (true)
+                            {
+                                var remainingOverall = overallDeadline - DateTime.UtcNow;
+                                if (remainingOverall <= TimeSpan.Zero)
+                                    throw new TimeoutException("Download exceeded overall time limit.");
+                                var idleSeconds = Math.Min(45.0, remainingOverall.TotalSeconds);
+                                using (var idleCts = new CancellationTokenSource(TimeSpan.FromSeconds(idleSeconds)))
+                                {
+                                    var count = input.ReadAsync(buffer, 0, buffer.Length, idleCts.Token).GetAwaiter().GetResult();
+                                    if (count == 0) break;
+                                    output.Write(buffer, 0, count);
+                                    gained += count;
+                                }
+                            }
+                        }
+
+                        var finalSize = existingBefore + gained;
+                        if (expectedTotal >= 0 && finalSize < expectedTotal)
+                        {
+                            throw new IOException("Unexpected EOF after " + finalSize + " of " + expectedTotal + " bytes.");
+                        }
+
+                        if (!new Uri(url).IsLoopback && (PreferredRoute == null || !string.Equals(PreferredRoute.Key, route.Key, StringComparison.OrdinalIgnoreCase)))
+                        {
+                            PreferredRoute = route;
+                            Log("Update download route selected: " + route.Name + ".");
+                        }
+
+                        MovePartToDestination(partPath, destination);
+                        return;
+                    }
+                }
+                catch (Exception error)
+                {
+                    lastError = error;
+                    var saved = File.Exists(partPath) ? new FileInfo(partPath).Length : 0L;
+                    if (gained > 0)
+                    {
+                        stalledOnRoute = 0;
+                        Log("Download interrupted on " + route.Name + " (" + DescribeError(error) + "); resuming from " + saved + " bytes.");
+                    }
+                    else
+                    {
+                        stalledOnRoute++;
+                        Log("Download stalled on " + route.Name + " (" + DescribeError(error) + "); saved " + saved + " bytes.");
+                        if (stalledOnRoute >= 2)
+                        {
+                            stalledOnRoute = 0;
+                            routeIndex++;
+                            if (routeIndex >= routes.Count * 2) break;
+                            Log("Switching update download route to " + routes[routeIndex % routes.Count].Name + ".");
+                        }
+                    }
+                    Thread.Sleep(Math.Min(4000, 700 * Math.Max(1, stalledOnRoute)));
+                }
+            }
+            throw lastError ?? new IOException("Download failed after multiple attempts.");
+        }
+        catch
+        {
+            TryDelete(partPath);
+            TryDelete(destination);
+            throw;
+        }
+    }
+
+    private static void MovePartToDestination(string partPath, string destination)
+    {
+        TryDelete(destination);
+        File.Move(partPath, destination);
+    }
+
+    private static void SelfTestDownloadResume()
+    {
+        var payload = new byte[256 * 1024];
+        for (var i = 0; i < payload.Length; i++) payload[i] = (byte)(i % 251);
+        var splitAt = payload.Length / 2;
+        var listener = new TcpListener(IPAddress.Loopback, 0);
+        listener.Start();
+        var port = ((IPEndPoint)listener.LocalEndpoint).Port;
+        var tempFile = Path.Combine(Path.GetTempPath(), "pi-web-resume-test-" + Guid.NewGuid().ToString("N") + ".bin");
+        var sawRange = false;
+        var serverTask = Task.Run(delegate
         {
             try
             {
-                using (var client = NewHttpClient(30000))
-                using (var response = client.GetAsync(url, HttpCompletionOption.ResponseHeadersRead).Result)
-                using (var deadline = new CancellationTokenSource(TimeSpan.FromMinutes(15)))
+                for (var req = 0; req < 2; req++)
                 {
-                    response.EnsureSuccessStatusCode();
-                    using (var input = response.Content.ReadAsStreamAsync().Result)
-                    using (var output = File.Create(destination))
+                    using (var client = listener.AcceptTcpClient())
+                    using (var stream = client.GetStream())
                     {
-                        var buffer = new byte[81920];
-                        while (true)
+                        client.ReceiveTimeout = 5000;
+                        var requestText = ReadHttpRequestHeaders(stream);
+                        var match = Regex.Match(requestText, @"^Range:\s*bytes=(\d+)-", RegexOptions.IgnoreCase | RegexOptions.Multiline);
+                        if (match.Success)
                         {
-                            using (var idle = CancellationTokenSource.CreateLinkedTokenSource(deadline.Token))
-                            {
-                                idle.CancelAfter(TimeSpan.FromSeconds(45));
-                                var count = input.ReadAsync(buffer, 0, buffer.Length, idle.Token).GetAwaiter().GetResult();
-                                if (count == 0) return;
-                                output.Write(buffer, 0, count);
-                            }
+                            sawRange = true;
+                            var from = int.Parse(match.Groups[1].Value);
+                            var remaining = payload.Length - from;
+                            var header = "HTTP/1.1 206 Partial Content\r\n"
+                                + "Content-Range: bytes " + from + "-" + (payload.Length - 1) + "/" + payload.Length + "\r\n"
+                                + "Content-Length: " + remaining + "\r\n"
+                                + "Connection: close\r\n\r\n";
+                            var headerBytes = Encoding.ASCII.GetBytes(header);
+                            stream.Write(headerBytes, 0, headerBytes.Length);
+                            stream.Write(payload, from, remaining);
+                            stream.Flush();
+                        }
+                        else
+                        {
+                            // Intentionally drop halfway to verify Range resume.
+                            var header = "HTTP/1.1 200 OK\r\n"
+                                + "Content-Length: " + payload.Length + "\r\n"
+                                + "Connection: close\r\n\r\n";
+                            var headerBytes = Encoding.ASCII.GetBytes(header);
+                            stream.Write(headerBytes, 0, headerBytes.Length);
+                            stream.Write(payload, 0, splitAt);
+                            stream.Flush();
                         }
                     }
                 }
             }
-            catch
+            catch { }
+        });
+
+        try
+        {
+            DownloadFile("http://127.0.0.1:" + port + "/test.zip", tempFile);
+            serverTask.Wait(5000);
+            if (!sawRange) throw new InvalidDataException("Download resume self-test did not send a Range request.");
+            var actual = File.ReadAllBytes(tempFile);
+            if (actual.Length != payload.Length) throw new InvalidDataException("Download resume self-test length mismatch.");
+            for (var i = 0; i < payload.Length; i++)
             {
-                TryDelete(destination);
-                if (attempt >= 2) throw;
-                Log("Download interrupted; retrying attempt " + (attempt + 2) + ".");
-                Thread.Sleep(1000 * (attempt + 1));
+                if (actual[i] != payload[i]) throw new InvalidDataException("Download resume self-test content mismatch at byte " + i + ".");
             }
         }
+        finally
+        {
+            try { listener.Stop(); } catch { }
+            TryDelete(tempFile);
+            TryDelete(tempFile + ".part");
+        }
+    }
+
+    private static string ReadHttpRequestHeaders(NetworkStream stream)
+    {
+        var buf = new byte[4096];
+        var total = 0;
+        var sb = new StringBuilder();
+        while (total < buf.Length)
+        {
+            var n = stream.Read(buf, total, buf.Length - total);
+            if (n <= 0) break;
+            sb.Append(Encoding.ASCII.GetString(buf, total, n));
+            total += n;
+            if (sb.ToString().IndexOf("\r\n\r\n", StringComparison.Ordinal) >= 0) break;
+        }
+        return sb.ToString();
     }
 
     private static void VerifyChecksum(string archive, string checksumFile)
@@ -1131,5 +1638,31 @@ internal static class Program
         public string Version;
         public string ArchiveUrl;
         public string ChecksumUrl;
+    }
+
+    private sealed class NetworkRoute
+    {
+        public string Key;
+        public string Name;
+        public bool UseProxy;
+        public bool UseSystemProxy;
+        public Uri ProxyUri;
+
+        public static NetworkRoute Direct()
+        {
+            return new NetworkRoute { Key = "direct", Name = "direct", UseProxy = false, UseSystemProxy = false };
+        }
+
+        public static NetworkRoute Proxy(string name, Uri proxyUri)
+        {
+            return new NetworkRoute
+            {
+                Key = "proxy:" + proxyUri.Scheme.ToLowerInvariant() + "://" + proxyUri.Host.ToLowerInvariant() + ":" + proxyUri.Port,
+                Name = name,
+                UseProxy = true,
+                UseSystemProxy = false,
+                ProxyUri = proxyUri,
+            };
+        }
     }
 }

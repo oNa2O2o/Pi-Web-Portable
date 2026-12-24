@@ -118,14 +118,41 @@ function extractReleaseTag(urlOrPath: string | null | undefined): string | null 
   }
 }
 
+const UPDATE_REQUEST_TIMEOUT_MS = 20_000;
+const UPDATE_FETCH_ATTEMPTS = 3;
+
+function isRetryableStatus(status: number): boolean {
+  return status === 408 || status === 429 || (status >= 500 && status < 600);
+}
+
+async function fetchWithRetry(url: string, init: RequestInit, fetchImpl: FetchLike): Promise<Response> {
+  let lastError: unknown;
+  for (let attempt = 0; attempt < UPDATE_FETCH_ATTEMPTS; attempt++) {
+    try {
+      const response = await fetchImpl(url, {
+        ...init,
+        signal: AbortSignal.timeout(UPDATE_REQUEST_TIMEOUT_MS),
+      });
+      if (!isRetryableStatus(response.status) || attempt === UPDATE_FETCH_ATTEMPTS - 1) {
+        return response;
+      }
+      lastError = new Error(`GitHub returned HTTP ${response.status}`);
+    } catch (error) {
+      lastError = error;
+      if (attempt === UPDATE_FETCH_ATTEMPTS - 1) throw error;
+    }
+    await new Promise((resolvePromise) => setTimeout(resolvePromise, 350 * (attempt + 1)));
+  }
+  throw lastError instanceof Error ? lastError : new Error(String(lastError));
+}
+
 async function assetExists(url: string, fetchImpl: FetchLike): Promise<boolean> {
-  const response = await fetchImpl(url, {
+  const response = await fetchWithRetry(url, {
     method: "HEAD",
     redirect: "manual",
     cache: "no-store",
     headers: { "User-Agent": "pi-web" },
-    signal: AbortSignal.timeout(15_000),
-  });
+  }, fetchImpl);
   if (response.status === 404) return false;
   if (response.status >= 200 && response.status < 400) return true;
   throw new Error(`GitHub returned HTTP ${response.status}`);
@@ -141,13 +168,12 @@ async function latestReleaseFromWeb(
   fetchImpl: FetchLike,
 ): Promise<ResolvedRelease | null> {
   const baseUrl = `https://github.com/${manifest.repository}/releases`;
-  const response = await fetchImpl(`${baseUrl}/latest`, {
+  const response = await fetchWithRetry(`${baseUrl}/latest`, {
     method: "HEAD",
     redirect: "manual",
     cache: "no-store",
     headers: { "User-Agent": "pi-web" },
-    signal: AbortSignal.timeout(15_000),
-  });
+  }, fetchImpl);
   if (response.status === 404) return null;
   if (response.status < 200 || response.status >= 400) {
     throw new Error(`GitHub returned HTTP ${response.status}`);
@@ -182,11 +208,10 @@ async function latestReleaseFromApi(
   const token = process.env.GITHUB_TOKEN?.trim() || process.env.GH_TOKEN?.trim();
   if (token) headers.Authorization = `Bearer ${token}`;
 
-  const response = await fetchImpl(`https://api.github.com/repos/${manifest.repository}/releases?per_page=100`, {
+  const response = await fetchWithRetry(`https://api.github.com/repos/${manifest.repository}/releases?per_page=100`, {
     cache: "no-store",
     headers,
-    signal: AbortSignal.timeout(15_000),
-  });
+  }, fetchImpl);
   if (!response.ok) throw new Error(`GitHub returned HTTP ${response.status}`);
   const releases = await response.json() as GithubRelease[];
   let best: ResolvedRelease | null = null;
