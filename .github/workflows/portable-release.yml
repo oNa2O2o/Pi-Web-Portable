@@ -170,13 +170,15 @@ jobs:
             portable/dist/pi-web-portable-mac-arm64.zip.sha256
           if-no-files-found: error
 
+  # The Windows updater must not wait for macOS runner capacity.
   publish:
-    needs: [build, build-mac]
+    needs: build
     if: github.ref_type == 'tag'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/download-artifact@v4
         with:
+          pattern: pi-web-portable-win-x64-*
           path: dist
           merge-multiple: true
 
@@ -191,16 +193,46 @@ jobs:
             "dist/Pi-Web-Portable-win-x64.exe",
             "dist/Pi-Web-Portable-win-x64.exe.sha256",
             "dist/pi-web-portable-win-x64.zip",
-            "dist/pi-web-portable-win-x64.zip.sha256",
-            "dist/pi-web-portable-mac-arm64.zip",
-            "dist/pi-web-portable-mac-arm64.zip.sha256"
+            "dist/pi-web-portable-win-x64.zip.sha256"
           )
           foreach ($a in $assets) { if (-not (Test-Path $a)) { throw "Missing release asset: $a" } }
+          foreach ($file in $assets[0,2]) {
+            $expected = ((Get-Content -Raw "$file.sha256") -split '\s+')[0]
+            if ((Get-FileHash $file -Algorithm SHA256).Hash -ne $expected) { throw "Bad checksum: $file" }
+          }
           $version = $env:VERSION.Substring(10)
           gh release view "$env:GITHUB_REF_NAME" --repo "$env:GITHUB_REPOSITORY" *> $null
           if ($LASTEXITCODE -eq 0) {
             gh release upload "$env:GITHUB_REF_NAME" @assets --repo "$env:GITHUB_REPOSITORY" --clobber
           } else {
-            gh release create "$env:GITHUB_REF_NAME" @assets --repo "$env:GITHUB_REPOSITORY" --verify-tag --title "Pi Web Portable $version" --notes "Windows x64：推荐下载单文件 Pi-Web-Portable-win-x64.exe 并双击运行：首次运行安装到 %LOCALAPPDATA%\Pi-Web-Portable，之后直接启动；也可以下载 ZIP 解压后双击 Pi-Web-Portable.exe。启动器会自动检查 portable-v* Release，并在 SHA256 校验通过后更新。`n`nmacOS（Apple 芯片）：下载 pi-web-portable-mac-arm64.zip，解压后双击「Pi Web.command」（第一次右键 → 打开）。有新版本时 Pi Web 会提示，下载新 ZIP 替换文件夹即可，数据在 ~/.pi/agent 不受影响。"
+            gh release create "$env:GITHUB_REF_NAME" @assets --repo "$env:GITHUB_REPOSITORY" --verify-tag --title "Pi Web Portable $version" --notes "Windows x64：推荐下载单文件 Pi-Web-Portable-win-x64.exe 并双击运行：首次运行安装到 %LOCALAPPDATA%\Pi-Web-Portable，之后直接启动；也可以下载 ZIP 解压后双击 Pi-Web-Portable.exe。启动器会自动检查 portable-v* Release，并在 SHA256 校验通过后更新。`n`nmacOS（Apple 芯片）：独立构建通过后会追加 pi-web-portable-mac-arm64.zip。若附件中尚无该文件，请继续使用上一版。下载后解压并双击「Pi Web.command」（第一次右键 → 打开）。"
           }
           if ($LASTEXITCODE -ne 0) { throw "Release publication failed" }
+          $release = gh release view "$env:GITHUB_REF_NAME" --repo "$env:GITHUB_REPOSITORY" --json isDraft,isPrerelease,assets | ConvertFrom-Json
+          if (-not $release -or $release.isDraft -or $release.isPrerelease) { throw "Release not public" }
+          foreach ($file in $assets) {
+            $name = Split-Path -Leaf $file
+            $remote = @($release.assets | Where-Object { $_.name -ceq $name -and $_.state -eq 'uploaded' })
+            if ($remote.Count -ne 1 -or $remote[0].size -ne (Get-Item $file).Length) { throw "Incomplete release asset: $name" }
+          }
+
+  publish-mac:
+    needs: [publish, build-mac]
+    if: github.ref_type == 'tag'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: pi-web-portable-mac-arm64-*
+          path: dist
+          merge-multiple: true
+      - name: Attach verified macOS assets to the published release
+        working-directory: dist
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          file=pi-web-portable-mac-arm64.zip
+          test "$(sha256sum "$file" | cut -d' ' -f1)" = "$(awk 'NR==1 {print tolower($1)}' "$file.sha256")"
+          gh release upload "$GITHUB_REF_NAME" "$file" "$file.sha256" --clobber

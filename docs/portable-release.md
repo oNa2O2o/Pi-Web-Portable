@@ -224,5 +224,9 @@ The manifest's `assetName` is the mac zip, so update notices compare against mac
 assets; applying an update is manual (replace the folder; data stays in
 `~/.pi/agent`). The package is not signed or notarized.
 
-The release is published by the `publish` job only after both the Windows and the
-macOS jobs pass, with all six assets.
+For tags, `publish` verifies and publishes the four Windows assets as soon as
+`build` passes, then checks the public release and uploaded asset sizes.
+`publish-mac` attaches the macOS ZIP and checksum after both `build-mac` and
+`publish` succeed. A macOS runner shortage no longer blocks the Windows update.
+Do not report a tag push alone as a release: verify `/releases/latest`, download
+links and the previous-version upgrade test above.
