@@ -14,8 +14,8 @@ const { SessionTree, sessionRowTitle } = await jiti.import("./SessionTree.tsx");
 const { buildSessionTree, ROW_SIZES, SIDEBAR_ROW_HEIGHTS } = await jiti.import("@/lib/session-tree.ts");
 const { TOUCH_ROWS_QUERY } = await jiti.import("@/hooks/useIsMobile.ts");
 const source = await readFile(new URL("./SessionTree.tsx", import.meta.url), "utf8");
-const css = await readFile(new URL("../app/sidebar.css", import.meta.url), "utf8");
-const globalCss = await readFile(new URL("../app/globals.css", import.meta.url), "utf8");
+const css = (await readFile(new URL("../app/sidebar.css", import.meta.url), "utf8")).replaceAll("\r\n", "\n");
+const globalCss = (await readFile(new URL("../app/globals.css", import.meta.url), "utf8")).replaceAll("\r\n", "\n");
 
 const h = React.createElement;
 const MINUTE = 60_000;

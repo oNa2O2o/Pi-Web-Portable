@@ -11,7 +11,7 @@ const { SessionSidebar, nearestEnabledKey, handOffDisabledKeyFocus, sameIdsOr } 
 const { buildSessionTree, getRowOffsets, getVisibleRowIndices } = await jiti.import("@/lib/session-tree.ts");
 const { SIDEBAR_DEFAULT_WIDTH, SIDEBAR_MIN_WIDTH } = await jiti.import("@/lib/panel-layout.ts");
 
-const source = await readFile(new URL("./SessionSidebar.tsx", import.meta.url), "utf8");
+const source = (await readFile(new URL("./SessionSidebar.tsx", import.meta.url), "utf8")).replaceAll("\r\n", "\n");
 const globalStyles = await readFile(new URL("../app/globals.css", import.meta.url), "utf8");
 const sidebarStyles = await readFile(new URL("../app/sidebar.css", import.meta.url), "utf8");
 const explorerSource = await readFile(new URL("./FileExplorer.tsx", import.meta.url), "utf8");
@@ -113,7 +113,8 @@ test("subagents fold into their main session row, which carries their running, u
 
 test("a deleted family's stored drafts go with it, only once the server deleted it", async () => {
   const { deleteSessionFamily } = await jiti.import("../lib/sidebar-actions.ts");
-  const { clearDraft, getDraft, setDraft } = await jiti.import("@/lib/draft-store");
+  // Match sidebar-actions' relative import: on Windows Jiti can cache the alias separately.
+  const { clearDraft, getDraft, setDraft } = await jiti.import("../lib/draft-store.ts");
   const ids = ["main", "side", "worker", "other"];
   for (const ok of [true, false]) {
     for (const id of ids) setDraft(id, { value: `draft of ${id}`, images: [] });
@@ -517,7 +518,9 @@ test("every way of opening a session reveals its row through one effect keyed on
   assert.match(effect, /focus\?\.sessionId === sessionId \? \{ takeFocusFrom: focus\.takeFocusFrom \} : \{\}/);
   // A fold over the row is opened as the user's own choice would be.
   assert.match(effect, /savePinnedCollapsed\(false\);/);
-  assert.match(effect, /saveGroupChoices\(next, \[location\.projectKey\]\);/);
+  assert.match(effect, /next\[location\.projectKey\] = true;\s*touched\.push\(location\.projectKey\);/);
+  assert.match(effect, /const folderKey = folderExpansionKey\(location\.unfoldFolderId\);[\s\S]*next\[folderKey\] = true;\s*touched\.push\(folderKey\);/);
+  assert.match(effect, /saveGroupChoices\(next, touched\);/);
 
   // The fork has no reveal of its own any more: it hands its focus rule to the effect.
   const fork = callbackBody("openForked");
